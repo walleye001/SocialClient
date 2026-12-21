@@ -8,6 +8,30 @@ export async function collectPublicPage(request) {
         return url.protocol === 'https:' && (url.hostname.endsWith('.cdninstagram.com') || url.hostname.endsWith('.fbcdn.net')) ? url.href : '';
       } catch { return ''; }
     };
+    const preview = async (url, existing) => {
+      if (!url) return {};
+      try {
+        let img = existing;
+        if (!img?.complete || !img.naturalWidth) {
+          img = new Image();
+          img.crossOrigin = 'anonymous';
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('The public thumbnail timed out.')), 8000);
+            img.onload = () => { clearTimeout(timer); resolve(); };
+            img.onerror = () => { clearTimeout(timer); reject(new Error('Instagram did not return the public thumbnail.')); };
+            img.src = url;
+          });
+        }
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 640 / Math.max(img.naturalWidth, img.naturalHeight));
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        return { preview: canvas.toDataURL('image/jpeg', 0.85) };
+      } catch (error) {
+        return { previewError: error.message };
+      }
+    };
     const post = /\/(?:p|reel|tv)\//.test(path);
     const story = path.startsWith('/stories/');
     const selector = 'a[href*="/p/"],a[href*="/reel/"],a[href*="/tv/"]';
@@ -53,10 +77,18 @@ export async function collectPublicPage(request) {
     const description = document.querySelector('meta[name="description"]')?.content || meta('og:description');
     const canonical = meta('og:url');
     const owner = canonical.match(/instagram\.com\/([a-zA-Z0-9._]+)\/(?:p|reel|tv)\//)?.[1] || description.match(/comments?\s*-\s*([a-zA-Z0-9._]+)\s+on\s/i)?.[1] || '';
+    for (let index = 0; index < items.length; index += 2) {
+      await Promise.all(items.slice(index, index + 2).map(async item => {
+        const img = [...document.images].find(img => img.src === item.image);
+        Object.assign(item, await preview(item.image, img));
+      }));
+    }
+    const image = media(meta('og:image'));
+    const copied = await preview(image, [...document.images].find(img => img.src === image));
     return {
       type: post ? 'post' : story ? 'story' : 'profile', path,
       username: post || story ? owner : path.split('/').filter(Boolean)[0],
-      title, description, image: media(meta('og:image')),
+      title, description, image, ...copied,
       video: media(document.querySelector('video')?.currentSrc || meta('og:video') || meta('og:video:url')),
       items, source: 'browser-extension', pagination: loginGate() ? 'sign-in-required' : pagination,
       warning: loginGate() ? 'Instagram requires sign-in to load more. Showing the public posts already collected.' : undefined

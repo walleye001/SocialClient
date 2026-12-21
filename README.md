@@ -14,6 +14,8 @@ Temporary add-ons are removed when Firefox restarts. A permanent installation re
 
 The extension asks for scripting permission and access to Instagram. It reuses a matching Instagram tab if one is already open, preserving the posts you have loaded there; otherwise it opens an inactive temporary tab on your connection. It reads the visible page and uses public “Show more posts”/scroll loading when available. Temporary tabs are closed afterward; your existing tabs are left open. The content is displayed in the extension's own page, not sent to Render or another provider. It does not collect passwords or copy cookies, but the Instagram tab uses your browser's existing session if you are signed in. This is not anonymous browsing.
 
+Public thumbnails are copied into the extension's in-memory response so the reconstructed grid does not depend on loading those CDN URLs again outside Instagram. Failed thumbnails automatically try the individual public post route, and successful post details are reused when opening the post. Copy failures retain the original URL; if that also fails, the grid reports the post lookup/image error. No thumbnails are saved to disk.
+
 **Load more posts** requests increasingly larger public grids, up to 60 posts per request. It is not a promise of 60 results: Instagram can stop loading sooner or require sign-in. The extension does not dismiss non-closeable gates, solve challenges, or access private content. Each post opens with its returned caption and public image/video preview; complete carousel and story playback are not guaranteed.
 
 ## Local Node app

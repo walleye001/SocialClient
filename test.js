@@ -17,7 +17,9 @@ test('the extension collects more than 24 posts using public load-more actions',
   try {
     const page = await browser.newPage();
     await page.setRequestInterception(true);
-    page.on('request', request => request.respond({ contentType: 'text/html', body: '<meta property="og:title" content="NASA (@nasa)"><main></main><button>Show more posts from nasa</button>' }));
+    page.on('request', request => request.respond(request.resourceType() === 'image'
+      ? { contentType: 'image/svg+xml', headers: { 'Access-Control-Allow-Origin': '*' }, body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>' }
+      : { contentType: 'text/html', body: '<meta property="og:title" content="NASA (@nasa)"><main></main><button>Show more posts from nasa</button>' }));
     await page.goto('https://www.instagram.com/nasa/');
     await page.evaluate(() => {
       let index = 0;
@@ -26,6 +28,7 @@ test('the extension collects more than 24 posts using public load-more actions',
           const link = document.createElement('a');
           link.href = `/nasa/p/Test${index++}/`;
           const img = document.createElement('img');
+          img.crossOrigin = 'anonymous';
           img.src = `https://scontent.cdninstagram.com/${index}.jpg`;
           link.append(img);
           document.querySelector('main').append(link);
@@ -38,6 +41,17 @@ test('the extension collects more than 24 posts using public load-more actions',
     assert.equal(data.items.length, 36);
     assert.equal(new Set(data.items.map(item => item.path)).size, 36);
     assert.equal(data.username, 'nasa');
+    assert.ok(data.items.every(item => item.preview?.startsWith('data:image/jpeg;base64,')));
+    await page.setContent('<main></main>');
+    await page.evaluate(items => {
+      for (const item of items) {
+        const img = document.createElement('img');
+        img.src = item.preview;
+        document.querySelector('main').append(img);
+      }
+    }, data.items);
+    await page.waitForFunction(() => [...document.images].every(img => img.complete && img.naturalWidth > 0));
+    assert.equal(await page.evaluate(() => document.images.length), 36);
   } finally { await browser.close(); }
 });
 
@@ -70,6 +84,54 @@ test('HTTP lookups handle usernames, profile tags and URLs end to end', async t 
     assert.equal(data.path, '/p/Test0/');
     assert.equal(data.username, 'nasa');
   } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('failed grid thumbnails rebuild from individual posts without losing recovered media', async () => {
+  const browser = await puppeteer.launch();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', request => {
+      if (new URL(request.url()).hostname === 'scontent.cdninstagram.com') request.respond({ status: 403, body: 'Expired thumbnail' });
+      else request.continue();
+    });
+    await page.evaluateOnNewDocument(() => {
+      const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>');
+      globalThis.lookupCount = 0;
+      globalThis.browser = { runtime: {
+        id: 'test-extension',
+        async sendMessage(message) {
+          if (message.target === '/deerassociation/') return {
+            type: 'profile', username: 'deerassociation', path: message.target, description: 'A public profile', items: [
+              { kind: 'post', path: '/deerassociation/p/First/', image: 'https://scontent.cdninstagram.com/expired.jpg' },
+              { kind: 'post', path: '/deerassociation/p/Good/', image }
+            ]
+          };
+          globalThis.lookupCount++;
+          return {
+            type: 'post', username: 'deerassociation', path: message.target, image,
+            description: 'Caption from the individual public post',
+            items: [{ kind: 'post', path: '/deerassociation/p/Related/', image }]
+          };
+        }
+      } };
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/?target=%40deerassociation`);
+    await page.waitForFunction(() => document.querySelectorAll('.post-card').length === 3 &&
+      [...document.querySelectorAll('.post-card img')].every(img => img.complete && img.naturalWidth > 0));
+    assert.equal(await page.evaluate(() => globalThis.lookupCount), 1);
+    await page.click('.post-card');
+    await page.waitForFunction(() => document.querySelector('.detail-description')?.textContent === 'Caption from the individual public post');
+    assert.equal(await page.evaluate(() => globalThis.lookupCount), 1);
+    await page.click('#close-post');
+    await page.waitForFunction(() => [...document.querySelectorAll('.post-card img')].every(img => img.complete && img.naturalWidth > 0));
+    assert.equal(await page.$eval('.post-card img', img => img.src.startsWith('data:image/')), true);
+    assert.equal(await page.$$('.media-error').then(items => items.length), 0);
+  } finally {
+    await browser.close();
     await new Promise(resolve => server.close(resolve));
   }
 });

@@ -10,10 +10,13 @@ const searchError = document.querySelector('#search-error');
 const dialog = document.querySelector('#post-dialog');
 const postContent = document.querySelector('#post-content');
 const collections = new Map();
+const posts = new Map();
+let postQueue = Promise.resolve();
 let pageRequest;
 let postRequest;
 let limit = 12;
 let activeProfile;
+let refreshGrid;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -22,16 +25,49 @@ function element(tag, className, text) {
   return node;
 }
 
-function image(src, alt, className) {
+function image(src, alt, className, recover) {
   const img = element('img', className);
-  img.src = src;
   img.alt = alt;
   img.loading = 'lazy';
+  img.crossOrigin = 'anonymous';
   img.referrerPolicy = 'no-referrer';
-  img.addEventListener('error', () => {
-    img.insertAdjacentElement('afterend', element('span', 'media-error', 'Preview unavailable'));
+  img.addEventListener('error', async () => {
+    const status = element('span', 'media-error', recover ? 'Refreshing public preview...' : 'Preview unavailable');
+    img.insertAdjacentElement('afterend', status);
+    if (!recover) return;
+    try {
+      const replacement = await recover();
+      if (!img.isConnected) return;
+      if (!replacement) throw new Error('The post did not return an image.');
+      img.addEventListener('load', () => status.remove(), { once: true });
+      img.addEventListener('error', () => { status.textContent = 'The refreshed image is unavailable. Open the post to retry.'; }, { once: true });
+      img.src = replacement;
+    } catch (error) {
+      if (img.isConnected) status.textContent = error.message;
+    }
   }, { once: true });
+  img.src = src;
   return img;
+}
+
+function postCode(path) {
+  return path.match(/\/(?:p|reel|tv)\/([^/]+)/)?.[1];
+}
+
+async function fetchPost(path, controller) {
+  const code = postCode(path);
+  if (posts.has(code)) return posts.get(code);
+  const request = postQueue.then(async () => {
+    controller.signal.throwIfAborted();
+    if (posts.has(code)) return posts.get(code);
+    const data = await fetchData(path, controller);
+    if (data.type !== 'post') throw new Error('Instagram did not return this post.');
+    posts.set(code, data);
+    remember(data);
+    return data;
+  });
+  postQueue = request.then(() => undefined, () => undefined);
+  return request;
 }
 
 function externalLink(path, label = 'Instagram ↗') {
@@ -71,12 +107,18 @@ function remember(data) {
     ? data.items.filter(item => item.path.split('/').filter(Boolean)[0]?.toLowerCase() === key)
     : data.items;
   const incoming = data.type === 'post' && (data.image || data.video)
-    ? [{ path: data.path, image: data.image, kind: data.path.includes('/reel/') ? 'reel' : 'post', label: data.description || 'Post' }, ...related]
+    ? [{ path: data.path, image: data.image, preview: data.preview, kind: data.path.includes('/reel/') ? 'reel' : 'post', label: data.description || 'Post' }, ...related]
     : related;
   for (const item of incoming) {
     if (item.kind !== 'highlight') {
-      const code = item.path.match(/\/(?:p|reel|tv)\/([^/]+)/)?.[1];
-      if (code) items.set(code, item);
+      const code = postCode(item.path);
+      const detail = posts.get(code);
+      if (code) items.set(code, {
+        ...items.get(code), ...item,
+        ...(detail?.username?.toLowerCase() === key && detail.image
+          ? { image: detail.image, preview: detail.preview, label: detail.description || item.label }
+          : {})
+      });
     }
   }
   collections.set(key, items);
@@ -89,7 +131,14 @@ function renderItems(items, emptyMessage) {
     const button = element('button', 'post-card');
     button.type = 'button';
     button.setAttribute('aria-label', item.label || 'Open post');
-    if (item.image) button.append(image(item.image, item.label || 'Post preview'));
+    if (item.preview || item.image) {
+      const controller = pageRequest;
+      button.append(image(item.preview || item.image, item.label || 'Post preview', '', item.kind === 'highlight' ? undefined : async () => {
+        const data = await fetchPost(item.path, controller);
+        if (!controller.signal.aborted && controller === pageRequest && data.username?.toLowerCase() === activeProfile?.username?.toLowerCase()) refreshGrid?.();
+        return data.preview || data.image;
+      }));
+    }
     else button.append(element('span', '', 'No thumbnail available'));
     if (item.kind !== 'post') button.append(element('span', 'card-type', item.kind === 'reel' ? '▶' : 'Highlight'));
     button.addEventListener('click', () => openPost(item.path));
@@ -152,18 +201,23 @@ function renderCollected(username, warning) {
   content.append(element('h1', '', `@${username}`));
   content.append(element('p', 'availability', 'Reconstructed from individual public post previews. Profile metadata and the complete feed have not been loaded.'));
   if (warning) content.append(element('div', 'message error', warning));
-  const items = [...(collections.get(username.toLowerCase())?.values() || [])];
-  content.append(element('p', 'count', `${items.length} collected posts`));
-  content.append(renderItems(items, 'Paste a public post link below to start reconstructing this profile.'));
+  const count = element('p', 'count');
+  const list = element('div');
+  refreshGrid = () => {
+    const items = [...(collections.get(username.toLowerCase())?.values() || [])];
+    count.textContent = `${items.length} collected posts`;
+    list.replaceChildren(renderItems(items, 'Paste a public post link below to start reconstructing this profile.'));
+  };
+  content.append(count, list);
+  refreshGrid();
   content.append(renderImport(username));
 }
 
 function renderProfile(data) {
   activeProfile = data;
   remember(data);
-  const available = [...(collections.get(data.username.toLowerCase())?.values() || []), ...data.items.filter(item => item.kind === 'highlight')];
   const profile = element('div', 'profile');
-  if (data.image) profile.append(image(data.image, `${data.username} profile picture`, 'avatar'));
+  if (data.preview || data.image) profile.append(image(data.preview || data.image, `${data.username} profile picture`, 'avatar'));
   const info = element('div', 'profile-info');
   info.append(element('h1', '', `@${data.username}`));
   const stats = data.description.match(/^([\d.,KMB]+)\s+Followers,\s*([\d.,KMB]+)\s+Following,\s*([\d.,KMB]+)\s+Posts/i);
@@ -183,6 +237,14 @@ function renderProfile(data) {
   content.append(profile);
   if (data.warning) content.append(element('div', 'message error', data.warning));
   const list = element('div');
+  const availability = element('p', 'availability');
+  let selectedKind = 'all';
+  refreshGrid = () => {
+    const available = [...(collections.get(data.username.toLowerCase())?.values() || []), ...data.items.filter(item => item.kind === 'highlight')];
+    const items = available.filter(item => selectedKind === 'all' ? item.kind !== 'highlight' : item.kind === selectedKind);
+    list.replaceChildren(renderItems(items, 'Instagram did not return public previews for this tab.'));
+    availability.textContent = `${available.filter(item => item.kind !== 'highlight').length} public previews. ${data.pagination === 'limited' || data.pagination === 'sign-in-required' ? 'Instagram stopped returning additional posts.' : 'This is not necessarily the complete feed.'}`;
+  };
   const tabs = element('div', 'tabs');
   for (const [label, kind] of [['Posts', 'all'], ['Reels', 'reel'], ['Highlights', 'highlight']]) {
     const button = element('button', kind === 'all' ? 'tab active' : 'tab', label);
@@ -190,14 +252,14 @@ function renderProfile(data) {
     button.addEventListener('click', () => {
       tabs.querySelectorAll('button').forEach(tab => tab.classList.remove('active'));
       button.classList.add('active');
-      const items = available.filter(item => kind === 'all' ? item.kind !== 'highlight' : item.kind === kind);
-      list.replaceChildren(renderItems(items, 'Instagram did not return public previews for this tab.'));
+      selectedKind = kind;
+      refreshGrid();
     });
     tabs.append(button);
   }
   content.append(tabs, list);
-  list.append(renderItems(available.filter(item => item.kind !== 'highlight'), 'No public posts were returned.'));
-  content.append(element('p', 'availability', `${available.filter(item => item.kind !== 'highlight').length} public previews. ${data.pagination === 'limited' || data.pagination === 'sign-in-required' ? 'Instagram stopped returning additional posts.' : 'This is not necessarily the complete feed.'}`));
+  refreshGrid();
+  content.append(availability);
   if (data.pagination === 'more-may-be-available' && limit < 60) {
     const more = element('button', 'load-more', 'Load more posts');
     more.addEventListener('click', () => { limit += 12; loadTarget(data.path); });
@@ -217,7 +279,7 @@ function renderDetail(data) {
     if (data.image) video.poster = data.image;
     video.addEventListener('error', () => video.insertAdjacentElement('afterend', element('p', 'message error', 'Video playback is unavailable.')), { once: true });
     detail.append(video);
-  } else if (data.image) detail.append(image(data.image, 'Instagram post', 'detail-media'));
+  } else if (data.preview || data.image) detail.append(image(data.preview || data.image, 'Instagram post', 'detail-media'));
   const copy = element('div', 'detail-copy');
   if (data.username) copy.append(element('h1', '', `@${data.username}`));
   copy.append(element('p', 'detail-description', data.description || data.title));
@@ -234,7 +296,7 @@ async function openPost(path) {
   postContent.replaceChildren(element('div', 'post-status', 'Loading post…'));
   if (!dialog.open) dialog.showModal();
   try {
-    const data = await fetchData(path, controller);
+    const data = await fetchPost(path, controller);
     if (controller.signal.aborted) return;
     remember(data);
     renderDetail(data);
@@ -248,6 +310,7 @@ async function loadTarget(target) {
   pageRequest?.abort();
   postRequest?.abort();
   activeProfile = null;
+  refreshGrid = undefined;
   dialog.close();
   const controller = new AbortController();
   pageRequest = controller;
@@ -263,6 +326,7 @@ async function loadTarget(target) {
     content.replaceChildren();
     if (data.type === 'profile') renderProfile(data);
     else {
+      if (data.type === 'post') posts.set(postCode(data.path), data);
       remember(data);
       if (data.username) renderCollected(data.username);
       else content.append(element('h1', '', 'Public post'));
@@ -301,6 +365,7 @@ function home() {
   pageRequest?.abort();
   postRequest?.abort();
   activeProfile = null;
+  refreshGrid = undefined;
   dialog.close();
   searchPage.hidden = false;
   results.hidden = true;
