@@ -2,6 +2,19 @@
 
 A minimal Instagram viewer: search, profile grid, and individual post dialogs. The same interface runs as a Firefox/Chromium extension or as a GitHub Pages frontend with a Node backend.
 
+## Viewer controls and following feed
+
+These features are available on the website and in the extension:
+
+- **Load more posts** keeps the existing feed visible while fetching and preserves your scroll position, including when the request fails.
+- **Dark mode / Light mode** saves your preference in local storage. Without a saved choice, the viewer follows your system theme.
+- Close a post with its close button, Escape, or a click on the surrounding background. Clicking inside the post does not close it. Closing or replacing a post stops its video/audio and releases the media source.
+- Multi-photo posts have **Previous / Next** controls and an item counter. Mixed photo/video carousels are supported; changing items stops the previous video. Carousel covers are not treated as complete cached posts. If Instagram does not expose the children, the viewer says it can show only the cover.
+- Click **Follow** on a profile, then open **Following** in the header. Followed usernames are saved in this browser's local storage, not in an Instagram account or a server-side list. Use **Unfollow** to remove one.
+- The following feed requests the latest available public batch from each saved profile, deduplicates posts, and sorts by the actual publication date, newest first. **Refresh feed** checks again. It does not fetch every historical page or poll in the background. Undated posts are omitted with a warning; unavailable profiles are reported without discarding other profiles' results.
+
+The viewer uses dates from public metadata and visible `<time>` elements. Instagram's initial public timeline can omit timestamps, so the following feed looks up undated posts individually to read their actual publication dates. The extension uses metadata-only temporary-tab requests for those lookups instead of copying every related thumbnail again. Sources that still omit dates cannot contribute those posts to a chronological following feed. Website and extension preferences are separate; different browser profiles, private windows, clearing site data, or removing an extension can remove saved preferences. Storage failures are shown explicitly.
+
 ## Firefox extension — no Render required
 
 1. Download [the extension ZIP](https://walleye001.github.io/SocialClient/quietly-extension.zip), or run `npm install`, then `npm run build:extension` to build it locally.
@@ -53,7 +66,7 @@ The **Tagged** tab requests the actual tagged page and keeps it separate from th
 
 ## Privacy and limitations
 
-There are no app accounts, analytics, or saved viewing history. Instagram receives requests; preview media loads from Instagram/Meta CDNs. In web mode, Render and its infrastructure can observe and log requests. CORS restricts browser reads to the configured origin, but is not authentication or abuse protection; use host-level rate limiting before exposing a busy backend publicly.
+There are no app accounts, analytics, or saved viewing history. Only your theme preference and explicitly followed usernames are saved locally; fetched posts and media are not saved to local storage. Instagram receives requests; preview media loads from Instagram/Meta CDNs. In web mode, Render and its infrastructure can observe and log requests, including the individual profiles requested for a following feed. CORS restricts browser reads to the configured origin, but is not authentication or abuse protection; use host-level rate limiting before exposing a busy backend publicly.
 
 Only public content returned by the source is displayed. Neither mode guarantees a complete feed, active stories, tagged posts, full Instagram search, or playback of every video/carousel. Search accepts usernames and direct links; it is not Instagram's keyword-search API.
 

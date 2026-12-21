@@ -9,6 +9,9 @@ const newSearch = document.querySelector('#new-search');
 const searchError = document.querySelector('#search-error');
 const dialog = document.querySelector('#post-dialog');
 const postContent = document.querySelector('#post-content');
+const followingButton = document.querySelector('#following-feed');
+const themeButton = document.querySelector('#theme-toggle');
+const notice = document.querySelector('#app-notice');
 const collections = new Map();
 const posts = new Map();
 let postQueue = Promise.resolve();
@@ -17,6 +20,85 @@ let postRequest;
 let limit = 12;
 let activeProfile;
 let refreshGrid;
+
+function showNotice(message) {
+  notice.textContent = message;
+  notice.hidden = false;
+}
+
+function readPreference(key) {
+  try { return localStorage.getItem(key); }
+  catch (error) { showNotice(`Local preferences could not be read: ${error.message}`); return null; }
+}
+
+function savePreference(key, value) {
+  try { localStorage.setItem(key, value); return true; }
+  catch (error) { showNotice(`Local preferences could not be saved: ${error.message}`); return false; }
+}
+
+function readFollowing() {
+  const saved = readPreference('quietly-following');
+  if (saved === null) return new Set();
+  try {
+    const usernames = JSON.parse(saved);
+    if (!Array.isArray(usernames) || usernames.some(username =>
+      typeof username !== 'string' || !/^[a-zA-Z0-9._]{1,30}$/.test(username) ||
+      normalizeTarget(username) !== `/${username}/`)) throw new Error('Invalid followed profile list.');
+    return new Set(usernames.map(username => username.toLowerCase()));
+  } catch (error) {
+    showNotice(`Saved followed profiles could not be read: ${error.message}`);
+    return new Set();
+  }
+}
+
+let followed = readFollowing();
+function updateFollowingButton() { followingButton.textContent = `Following (${followed.size})`; }
+updateFollowingButton();
+
+let savedTheme = readPreference('quietly-theme');
+if (savedTheme !== null && !['light', 'dark'].includes(savedTheme)) {
+  showNotice('The saved theme is invalid. Using your system preference.');
+  savedTheme = null;
+}
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  themeButton.textContent = theme === 'dark' ? 'Light mode' : 'Dark mode';
+  themeButton.setAttribute('aria-pressed', String(theme === 'dark'));
+}
+applyTheme(savedTheme || (systemTheme.matches ? 'dark' : 'light'));
+systemTheme.addEventListener('change', () => {
+  if (!savedTheme) applyTheme(systemTheme.matches ? 'dark' : 'light');
+});
+themeButton.addEventListener('click', () => {
+  savedTheme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  applyTheme(savedTheme);
+  savePreference('quietly-theme', savedTheme);
+});
+
+function changeFollowing(username, follow) {
+  const next = new Set(followed);
+  if (follow) next.add(username.toLowerCase()); else next.delete(username.toLowerCase());
+  if (!savePreference('quietly-following', JSON.stringify([...next]))) return false;
+  followed = next;
+  updateFollowingButton();
+  return true;
+}
+
+function followButton(username) {
+  const button = element('button', 'follow-profile');
+  const update = () => {
+    const following = followed.has(username.toLowerCase());
+    button.textContent = following ? 'Unfollow' : 'Follow';
+    button.setAttribute('aria-label', `${following ? 'Unfollow' : 'Follow'} @${username}`);
+    button.setAttribute('aria-pressed', String(following));
+  };
+  update();
+  button.addEventListener('click', () => {
+    if (changeFollowing(username, !followed.has(username.toLowerCase()))) update();
+  });
+  return button;
+}
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -54,13 +136,17 @@ function postCode(path) {
   return path.match(/\/(?:p|reel|tv)\/([^/]+)/)?.[1];
 }
 
-async function fetchPost(path, controller, refresh = false) {
+function hasPublicationDate(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value));
+}
+
+async function fetchPost(path, controller, { refresh = false, metadataOnly = false } = {}) {
   const code = postCode(path);
-  if (!refresh && posts.has(code)) return posts.get(code);
+  if (!refresh && posts.has(code) && (!posts.get(code).metadataOnly || metadataOnly)) return posts.get(code);
   const request = postQueue.then(async () => {
     controller.signal.throwIfAborted();
-    if (!refresh && posts.has(code)) return posts.get(code);
-    const data = await fetchData(path, controller);
+    if (!refresh && posts.has(code) && (!posts.get(code).metadataOnly || metadataOnly)) return posts.get(code);
+    const data = await fetchData(path, controller, 12, undefined, { metadataOnly });
     if (data.type !== 'post') throw new Error('Instagram did not return this post.');
     posts.set(code, data);
     remember(data);
@@ -78,11 +164,11 @@ function externalLink(path, label = 'Instagram ↗') {
   return link;
 }
 
-async function fetchData(target, controller, requestedLimit = 12, cursor) {
+async function fetchData(target, controller, requestedLimit = 12, cursor, { metadataOnly = false, includeDates = false } = {}) {
   target = normalizeTarget(target);
   const extension = globalThis.browser || globalThis.chrome;
   if (extension?.runtime?.id) {
-    const data = await extension.runtime.sendMessage({ type: 'quietly-view', target, limit: requestedLimit });
+    const data = await extension.runtime.sendMessage({ type: 'quietly-view', target, limit: requestedLimit, metadataOnly, includeDates });
     if (!data || data.error) throw new Error(data?.error || 'The extension could not collect this page.');
     return data;
   }
@@ -107,14 +193,14 @@ function remember(data) {
     ? data.items.filter(item => item.path.split('/').filter(Boolean)[0]?.toLowerCase() === key)
     : data.items;
   const incoming = data.type === 'post' && (data.image || data.video)
-    ? [{ path: data.path, image: data.image, preview: data.preview, kind: data.mediaType === 'video' || data.path.includes('/reel/') ? 'reel' : 'post', label: data.description || 'Post' }, ...related]
+    ? [{ path: data.path, image: data.image, preview: data.preview, ...(data.publishedAt ? { publishedAt: data.publishedAt } : {}), kind: data.mediaType === 'carousel' ? 'carousel' : data.mediaType === 'video' || data.path.includes('/reel/') ? 'reel' : 'post', label: data.description || 'Post' }, ...related]
     : related;
   for (const item of incoming) {
     if (item.kind !== 'highlight') {
       const code = postCode(item.path);
       if (code && item.kind === 'post' && ['public-embed', 'public-timeline'].includes(data.source) && data.type === 'profile' && typeof item.description === 'string' && !posts.has(code)) posts.set(code, {
         type: 'post', path: item.path, username: item.username || data.username, title: data.title,
-        description: item.description, image: item.image, video: '', items: [], source: data.source
+        description: item.description, image: item.image, video: '', publishedAt: item.publishedAt, items: [], source: data.source
       });
       const detail = posts.get(code);
       if (code) items.set(code, {
@@ -128,23 +214,33 @@ function remember(data) {
   collections.set(key, items);
 }
 
-function renderItems(items, emptyMessage) {
+function renderItems(items, emptyMessage, showDates = false) {
   if (!items.length) return element('div', 'message', emptyMessage);
   const grid = element('div', 'post-grid');
   for (const item of items) {
     const button = element('button', 'post-card');
     button.type = 'button';
-    button.setAttribute('aria-label', item.label || 'Open post');
-    if (item.preview || item.image) {
+    const owner = item.feedUsername || item.username;
+    button.setAttribute('aria-label', showDates ? `@${owner}: ${item.label || 'Open post'}` : item.label || 'Open post');
+    const detail = posts.get(postCode(item.path));
+    const src = detail?.preview || item.preview || detail?.image || item.image;
+    if (src) {
       const controller = pageRequest;
-      button.append(image(item.preview || item.image, item.label || 'Post preview', '', item.kind === 'highlight' ? undefined : async () => {
-        const data = await fetchPost(item.path, controller, true);
+      button.append(image(src, item.label || 'Post preview', '', item.kind === 'highlight' ? undefined : async () => {
+        const data = await fetchPost(item.path, controller, { refresh: true });
         if (!controller.signal.aborted && controller === pageRequest && data.username?.toLowerCase() === activeProfile?.username?.toLowerCase()) refreshGrid?.();
         return data.preview || data.image;
       }));
     }
     else button.append(element('span', '', 'No thumbnail available'));
-    if (item.kind !== 'post') button.append(element('span', 'card-type', item.kind === 'reel' ? '▶' : 'Highlight'));
+    if (item.kind !== 'post') button.append(element('span', 'card-type', item.kind === 'reel' ? '▶' : item.kind === 'carousel' ? 'Photos' : 'Highlight'));
+    if (showDates) {
+      const label = element('span', 'feed-label', `@${owner}`);
+      const time = element('time', '', new Date(item.publishedAt).toLocaleDateString());
+      time.dateTime = item.publishedAt;
+      label.append(time);
+      button.append(label);
+    }
     button.addEventListener('click', () => openPost(item.path));
     grid.append(button);
   }
@@ -203,6 +299,7 @@ function renderCollected(username, warning) {
   activeProfile = { type: 'collected', username, warning };
   content.replaceChildren();
   content.append(element('h1', '', `@${username}`));
+  content.append(followButton(username));
   content.append(element('p', 'availability', 'Reconstructed from individual public post previews. Profile metadata and the complete feed have not been loaded.'));
   if (warning) content.append(element('div', 'message error', warning));
   const count = element('p', 'count');
@@ -252,7 +349,9 @@ function renderProfile(data) {
     links.append(link);
   }
   info.append(links);
-  info.append(externalLink(data.path));
+  const actions = element('div', 'profile-actions');
+  actions.append(followButton(data.username), externalLink(data.path));
+  info.append(actions);
   profile.append(info);
   content.append(profile);
   if (data.warning) content.append(element('div', 'message error', data.warning));
@@ -299,30 +398,167 @@ function renderProfile(data) {
     const more = element('button', 'load-more', 'Load more posts');
     more.addEventListener('click', () => {
       if (!data.nextCursor) limit += 12;
-      loadTarget(data.path, data.nextCursor);
+      loadTarget(data.path, data.nextCursor, true);
     });
     content.append(more);
   }
   content.append(renderImport(data.username));
 }
 
+async function loadFollowing() {
+  pageRequest?.abort();
+  postRequest?.abort();
+  activeProfile = null;
+  refreshGrid = undefined;
+  closePost();
+  const controller = new AbortController();
+  pageRequest = controller;
+  searchPage.hidden = true;
+  results.hidden = false;
+  newSearch.hidden = false;
+  content.replaceChildren();
+  const heading = element('div', 'feed-heading');
+  const refresh = element('button', '', 'Refresh feed');
+  refresh.disabled = followed.size > 0;
+  refresh.addEventListener('click', loadFollowing);
+  heading.append(element('h1', '', 'Following'), refresh);
+  content.append(heading, element('p', 'availability', 'Your list is saved only in this browser. Fetching the latest public batch per profile, newest dated posts first.'));
+  const profiles = element('div', 'followed-profiles');
+  for (const username of followed) {
+    const group = element('span', 'followed-profile');
+    const open = element('button', '', `@${username}`);
+    open.addEventListener('click', () => navigate(username));
+    const remove = element('button', '', 'Unfollow');
+    remove.setAttribute('aria-label', `Unfollow @${username}`);
+    remove.addEventListener('click', () => { if (changeFollowing(username, false)) loadFollowing(); });
+    group.append(open, remove);
+    profiles.append(group);
+  }
+  content.append(profiles);
+  if (!followed.size) {
+    content.append(element('div', 'message', 'Follow profiles from their profile page to build your following feed.'));
+    return;
+  }
+  const status = element('p', 'availability');
+  const warnings = element('div');
+  const list = element('div');
+  content.append(status, warnings, list);
+  const feed = { type: 'following', items: [] };
+  activeProfile = feed;
+  refreshGrid = () => list.replaceChildren(renderItems(feed.items, 'No dated public posts were returned.', true));
+  const items = new Map();
+  let loaded = 0;
+  for (const username of [...followed]) {
+    status.textContent = `Loading @${username} (${++loaded}/${followed.size})...`;
+    try {
+      const data = await fetchData(`/${username}/`, controller, 12, undefined, { includeDates: true });
+      if (controller.signal.aborted) return;
+      if (data.type !== 'profile' || data.username?.toLowerCase() !== username) throw new Error('The source did not return the requested profile.');
+      remember(data);
+      if (data.warning) warnings.append(element('div', 'message error', `@${username}: ${data.warning}`));
+      let undated = 0;
+      let dateError;
+      for (const item of data.items) {
+        if (item.kind === 'highlight') continue;
+        const code = postCode(item.path);
+        if (!code) throw new Error('The source returned an invalid post link.');
+        let publishedAt = hasPublicationDate(item.publishedAt) ? item.publishedAt : posts.get(code)?.publishedAt;
+        if (!hasPublicationDate(publishedAt)) {
+          status.textContent = `Checking post dates for @${username} (${data.items.indexOf(item) + 1}/${data.items.length})...`;
+          try {
+            const post = await fetchPost(item.path, controller, { refresh: true, metadataOnly: true });
+            publishedAt = post.publishedAt;
+          } catch (error) {
+            if (controller.signal.aborted) throw error;
+            dateError = error.message;
+          }
+        }
+        if (!hasPublicationDate(publishedAt)) { undated++; continue; }
+        if (!items.has(code)) items.set(code, { ...item, publishedAt, feedUsername: username });
+      }
+      if (undated) warnings.append(element('div', 'message error', `@${username}: ${undated} posts had no publication date and were omitted rather than guessed.${dateError ? ` Post lookup: ${dateError}` : ''}`));
+    } catch (error) {
+      if (pageRequest !== controller || (controller.signal.aborted && error.name === 'AbortError')) return;
+      warnings.append(element('div', 'message error', `@${username}: ${error.message}`));
+      if (controller.signal.aborted) {
+        warnings.append(element('div', 'message error', 'The feed refresh timed out before all profiles could be loaded. Refresh to retry.'));
+        break;
+      }
+    }
+  }
+  feed.items = [...items.values()].sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || a.path.localeCompare(b.path));
+  status.textContent = `${feed.items.length} dated public posts from ${followed.size} followed profiles. Refresh to check for new posts.`;
+  refresh.disabled = false;
+  refreshGrid();
+}
+
+function clearMedia(container) {
+  for (const video of container.querySelectorAll('video')) {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  }
+  container.replaceChildren();
+}
+
+function clearPost() { clearMedia(postContent); }
+
+function closePost() {
+  postRequest?.abort();
+  clearPost();
+  dialog.close();
+}
+
 function renderDetail(data) {
+  clearPost();
   const detail = element('div', 'detail');
-  if (data.video) {
-    const video = element('video', 'detail-media');
-    video.controls = true;
-    video.playsInline = true;
-    video.preload = 'metadata';
-    video.crossOrigin = 'anonymous';
-    video.src = data.video;
-    if (data.image) video.poster = data.image;
-    video.addEventListener('error', () => video.insertAdjacentElement('afterend', element('p', 'message error', 'Video playback is unavailable.')), { once: true });
-    detail.append(video);
-  } else if (data.preview || data.image) detail.append(image(data.preview || data.image, 'Instagram post', 'detail-media'));
+  const gallery = element('div', 'detail-gallery');
+  const frame = element('div', 'carousel-frame');
+  const media = Array.isArray(data.media) && data.media.length ? data.media : [{ image: data.preview || data.image, video: data.video }].filter(item => item.image || item.video);
+  let index = 0;
+  const show = () => {
+    clearMedia(frame);
+    const item = media[index];
+    if (item?.video) {
+      const video = element('video', 'detail-media');
+      video.controls = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      video.crossOrigin = 'anonymous';
+      video.src = item.video;
+      if (item.image) video.poster = item.image;
+      video.addEventListener('error', () => video.insertAdjacentElement('afterend', element('p', 'message error', 'Video playback is unavailable.')), { once: true });
+      frame.append(video);
+    } else if (item?.preview || item?.image) frame.append(image(item.preview || item.image, `Instagram post, item ${index + 1} of ${media.length}`, 'detail-media'));
+  };
+  show();
+  gallery.append(frame);
+  if (media.length > 1) {
+    const controls = element('div', 'carousel-controls');
+    const previous = element('button', '', 'Previous');
+    const next = element('button', '', 'Next');
+    previous.setAttribute('aria-label', 'Previous carousel item');
+    next.setAttribute('aria-label', 'Next carousel item');
+    const count = element('span', 'carousel-count');
+    count.setAttribute('aria-live', 'polite');
+    const update = () => {
+      count.textContent = `${index + 1} / ${media.length}`;
+      previous.disabled = index === 0;
+      next.disabled = index === media.length - 1;
+    };
+    previous.addEventListener('click', () => { if (index > 0) { index--; show(); update(); } });
+    next.addEventListener('click', () => { if (index < media.length - 1) { index++; show(); update(); } });
+    update();
+    controls.append(previous, count, next);
+    gallery.append(controls);
+  }
+  detail.append(gallery);
   const copy = element('div', 'detail-copy');
   if (data.username) copy.append(element('h1', '', `@${data.username}`));
   copy.append(element('p', 'detail-description', data.description || data.title));
-  if (!data.video) copy.append(element('p', 'availability', data.mediaType === 'video'
+  if (data.warning) copy.append(element('p', 'message error', data.warning));
+  if (data.mediaType === 'carousel' && !data.media?.length) copy.append(element('p', 'availability', 'Instagram did not return the carousel items. Showing its cover only.'));
+  else if (media.length <= 1 && !data.video) copy.append(element('p', 'availability', data.mediaType === 'video'
     ? 'Instagram did not return a playable video. Showing its thumbnail only.'
     : 'Public preview only. Additional carousel items may not be provided.'));
   copy.append(externalLink(data.path, 'Original post ↗'));
@@ -332,6 +568,7 @@ function renderDetail(data) {
 
 async function openPost(path) {
   postRequest?.abort();
+  clearPost();
   const controller = new AbortController();
   postRequest = controller;
   postContent.replaceChildren(element('div', 'post-status', 'Loading post…'));
@@ -347,19 +584,21 @@ async function openPost(path) {
   }
 }
 
-async function loadTarget(target, cursor) {
+async function loadTarget(target, cursor, append = false) {
   const previousProfile = activeProfile;
+  const position = append ? { x: window.scrollX, y: window.scrollY } : null;
+  const more = append ? content.querySelector('.load-more') : null;
+  if (more) { more.disabled = true; more.textContent = 'Loading more posts...'; }
   pageRequest?.abort();
   postRequest?.abort();
-  activeProfile = null;
-  refreshGrid = undefined;
-  dialog.close();
+  if (!append) { activeProfile = null; refreshGrid = undefined; }
+  closePost();
   const controller = new AbortController();
   pageRequest = controller;
   searchPage.hidden = true;
   results.hidden = false;
   newSearch.hidden = false;
-  content.replaceChildren(element('div', 'message', 'Loading public profile…'));
+  if (!append) content.replaceChildren(element('div', 'message', 'Loading public profile…'));
   let path;
   try {
     path = normalizeTarget(target);
@@ -377,9 +616,9 @@ async function loadTarget(target, cursor) {
     }
   } catch (error) {
     if (controller.signal.aborted && error.name === 'AbortError') return;
-    if (cursor && previousProfile?.type === 'profile' && previousProfile.path === path) {
+    if (append && previousProfile?.type === 'profile' && previousProfile.path === path) {
       content.replaceChildren();
-      renderProfile({ ...previousProfile, nextCursor: cursor, warning: error.message });
+      renderProfile({ ...previousProfile, nextCursor: cursor || previousProfile.nextCursor, warning: error.message });
       return;
     }
     const username = path?.match(/^\/([a-zA-Z0-9._]{1,30})\/$/)?.[1];
@@ -391,6 +630,10 @@ async function loadTarget(target, cursor) {
         content.append(renderImport(username));
       }
     }
+  } finally {
+    if (position) requestAnimationFrame(() => {
+      if (pageRequest === controller && activeProfile?.path === path) window.scrollTo(position.x, position.y);
+    });
   }
 }
 
@@ -413,7 +656,7 @@ function home() {
   postRequest?.abort();
   activeProfile = null;
   refreshGrid = undefined;
-  dialog.close();
+  closePost();
   searchPage.hidden = false;
   results.hidden = true;
   newSearch.hidden = true;
@@ -424,20 +667,34 @@ function home() {
 
 form.addEventListener('submit', event => { event.preventDefault(); if (input.value.trim()) navigate(input.value.trim()); });
 newSearch.addEventListener('click', () => { history.pushState({}, '', location.pathname); home(); });
-document.querySelector('#close-post').addEventListener('click', () => dialog.close());
+followingButton.addEventListener('click', () => {
+  history.pushState({}, '', `${location.pathname}?feed=following`);
+  loadFollowing();
+});
+document.querySelector('#close-post').addEventListener('click', closePost);
+let backdropDown = false;
+function outsideDialog(event) {
+  const rect = dialog.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+}
+dialog.addEventListener('pointerdown', event => { backdropDown = event.target === dialog && outsideDialog(event); });
+dialog.addEventListener('click', event => {
+  if (backdropDown && event.target === dialog && outsideDialog(event)) closePost();
+  backdropDown = false;
+});
+dialog.addEventListener('cancel', event => { event.preventDefault(); closePost(); });
 dialog.addEventListener('close', () => {
+  if (dialog.open) return;
   postRequest?.abort();
-  if (!activeProfile) return;
-  if (activeProfile.type === 'collected') renderCollected(activeProfile.username, activeProfile.warning);
-  else {
-    content.replaceChildren();
-    renderProfile(activeProfile);
-  }
+  clearPost();
+  refreshGrid?.();
 });
 window.addEventListener('popstate', () => {
   limit = 12;
   const target = new URLSearchParams(location.search).get('target');
-  if (target) loadTarget(target); else home();
+  if (new URLSearchParams(location.search).get('feed') === 'following') loadFollowing();
+  else if (target) loadTarget(target); else home();
 });
 const initial = new URLSearchParams(location.search).get('target');
-if (initial) { input.value = initial; loadTarget(initial); }
+if (new URLSearchParams(location.search).get('feed') === 'following') loadFollowing();
+else if (initial) { input.value = initial; loadTarget(initial); }

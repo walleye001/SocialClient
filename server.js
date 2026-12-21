@@ -23,6 +23,22 @@ function mediaUrl(value) {
   return '';
 }
 
+function publicationDate(value) {
+  if (typeof value === 'number' && (!Number.isSafeInteger(value) || value <= 0)) return undefined;
+  if (typeof value !== 'number' && (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(value))) return undefined;
+  const date = new Date(typeof value === 'number' ? value * 1000 : value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+}
+
+function mediaPreview(value) {
+  const images = Array.isArray(value?.image_versions2?.candidates) ? value.image_versions2.candidates : [];
+  const videos = Array.isArray(value?.video_versions) ? value.video_versions : [];
+  return {
+    image: mediaUrl(value?.display_uri || value?.display_url) || images.map(image => mediaUrl(image?.url)).find(Boolean) || '',
+    video: mediaUrl(value?.video_url) || videos.map(video => mediaUrl(video?.url)).find(Boolean) || ''
+  };
+}
+
 function visitPublicData(html, visit) {
   const document = parseDocument(html);
   const walk = (value, depth = 0) => {
@@ -96,13 +112,15 @@ export function parsePage(html, target) {
     const image = mediaUrl(img && getAttributeValue(img, 'src'));
     if (!image) continue;
     seen.add(dest);
-    items.push({ path: dest, kind, image, label: getAttributeValue(el, 'aria-label') || getAttributeValue(img, 'alt') || kind });
+    const time = findAll(node => node.type === 'tag' && node.name === 'time', el.children)[0];
+    items.push({ path: dest, kind, image, publishedAt: publicationDate(attr(time, 'datetime')), label: getAttributeValue(el, 'aria-label') || getAttributeValue(img, 'alt') || kind });
   }
   const result = {
     type, path: target, username: type === 'profile' ? parts[0] : postOwner,
     title: meta('og:title') || (tags('title')[0] ? textContent(tags('title')[0]) : ''),
     description, image: mediaUrl(meta('og:image')),
     video: mediaUrl(meta('og:video') || meta('og:video:url') || meta('og:video:secure_url') || attr(tags('video')[0], 'src')),
+    ...(isPost ? { publishedAt: publicationDate(attr(tags('time')[0], 'datetime') || meta('article:published_time')) } : {}),
     items
   };
   const code = target.match(/\/(?:p|reel|tv)\/([^/]+)/)?.[1];
@@ -114,13 +132,20 @@ export function parsePage(html, target) {
     if (isPost && media?.code === code && media.if_not_gated_logged_out) {
       const publicMedia = media.if_not_gated_logged_out;
       if (publicMedia.code !== code) return;
-      const videos = Array.isArray(publicMedia.video_versions) ? publicMedia.video_versions : [];
-      const images = Array.isArray(publicMedia.image_versions2?.candidates) ? publicMedia.image_versions2.candidates : [];
-      result.video = videos.map(video => mediaUrl(video?.url)).find(Boolean) || result.video;
-      result.image = mediaUrl(publicMedia.display_uri) || images.map(image => mediaUrl(image?.url)).find(Boolean) || result.image;
+      const preview = mediaPreview(publicMedia);
+      result.video = preview.video || result.video;
+      result.image = preview.image || result.image;
       if (typeof publicMedia.caption?.text === 'string') result.description = publicMedia.caption.text;
       if (typeof publicMedia.user?.username === 'string') result.username = publicMedia.user.username;
+      result.publishedAt = publicationDate(publicMedia.taken_at ?? publicMedia.taken_at_timestamp) || result.publishedAt;
       if (publicMedia.media_type === 2) result.mediaType = 'video';
+      if (publicMedia.media_type === 8 || Array.isArray(publicMedia.carousel_media)) {
+        result.mediaType = 'carousel';
+        const children = Array.isArray(publicMedia.carousel_media) ? publicMedia.carousel_media : [];
+        result.media = children.map(mediaPreview).filter(item => item.image || item.video);
+        result.mediaCount = children.length;
+        if (result.media.length < children.length) result.warning = 'Some carousel items did not have an available public media URL.';
+      }
     }
   });
   return result;
@@ -143,8 +168,8 @@ export function parseProfileEmbed(html, target) {
     seen.add(post.shortcode);
     const description = post.edge_media_to_caption?.edges?.[0]?.node?.text;
     items.push({
-      path: `/${username}/p/${post.shortcode}/`, image,
-      kind: post.is_video ? 'reel' : 'post',
+      path: `/${username}/p/${post.shortcode}/`, image, publishedAt: publicationDate(post.taken_at_timestamp),
+      kind: post.__typename === 'GraphSidecar' || post.edge_sidecar_to_children ? 'carousel' : post.is_video ? 'reel' : 'post',
       username: typeof post.owner?.username === 'string' && /^[a-zA-Z0-9._]{1,30}$/.test(post.owner.username) ? post.owner.username : username,
       description: typeof description === 'string' ? description : '',
       label: typeof description === 'string' && description ? description : 'Open post'
@@ -203,8 +228,8 @@ function parseTimelinePage(timeline, username) {
     seen.add(node.code);
     const description = typeof node.caption?.text === 'string' ? node.caption.text : '';
     items.push({
-      path: `/${username}/p/${node.code}/`, image, description,
-      kind: node.media_type === 2 || node.__typename === 'XIGPolarisVideoMedia' ? 'reel' : 'post',
+      path: `/${username}/p/${node.code}/`, image, description, publishedAt: publicationDate(node.taken_at ?? node.taken_at_timestamp),
+      kind: node.media_type === 8 || node.__typename === 'XIGPolarisCarouselMedia' ? 'carousel' : node.media_type === 2 || node.__typename === 'XIGPolarisVideoMedia' ? 'reel' : 'post',
       username: typeof node.user?.username === 'string' ? node.user.username : username,
       label: description || node.accessibility_caption || 'Open post'
     });

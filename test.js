@@ -43,18 +43,32 @@ test('the extension collects more than 24 posts using public load-more actions',
           const img = document.createElement('img');
           img.crossOrigin = 'anonymous';
           img.src = `https://scontent.cdninstagram.com/${index}.jpg`;
-          link.append(img);
+          const time = document.createElement('time');
+          time.dateTime = '2024-01-01T00:00:00Z';
+          link.append(img, time);
           document.querySelector('main').append(link);
         }
       };
       append();
       document.querySelector('button').addEventListener('click', append);
+      const metadata = document.createElement('script');
+      metadata.type = 'application/json';
+      metadata.textContent = JSON.stringify({ data: { node: { polaris_ordered_timeline_connection: {
+        edges: [{ node: { code: 'Test0', taken_at: 1704153600, media_type: 2 } }, { node: { code: 'Test1', media_type: 8 } }]
+      } } } });
+      document.body.append(metadata);
     });
     const data = await page.evaluate(collectPublicPage, { path: '/nasa/', limit: 36 });
     assert.equal(data.items.length, 36);
     assert.equal(new Set(data.items.map(item => item.path)).size, 36);
     assert.equal(data.username, 'nasa');
     assert.ok(data.items.every(item => item.preview?.startsWith('data:image/jpeg;base64,')));
+    assert.equal(data.items[0].publishedAt, '2024-01-02T00:00:00.000Z');
+    assert.equal(data.items[0].kind, 'reel');
+    assert.equal(data.items[1].publishedAt, '2024-01-01T00:00:00.000Z');
+    assert.equal(data.items[1].kind, 'carousel');
+    const latest = await page.evaluate(collectPublicPage, { path: '/nasa/', limit: 12, includeDates: true });
+    assert.equal(latest.items.length, 12);
     await page.setContent('<main></main>');
     await page.evaluate(items => {
       for (const item of items) {
@@ -65,6 +79,27 @@ test('the extension collects more than 24 posts using public load-more actions',
     }, data.items);
     await page.waitForFunction(() => [...document.images].every(img => img.complete && img.naturalWidth > 0));
     assert.equal(await page.evaluate(() => document.images.length), 36);
+    for (const gated of [false, true]) {
+      await page.setContent(`<meta property="og:title" content="Public video"><meta property="og:image" content="https://scontent.cdninstagram.com/poster.jpg">
+        <script type="application/json">${JSON.stringify({ data: { xig_polaris_media: {
+          code: 'Video', [gated ? 'if_gated' : 'if_not_gated_logged_out']: {
+            code: 'Video', taken_at: 1704153600, media_type: 8, video_versions: [{ url: 'https://scontent.cdninstagram.com/video.mp4' }],
+            carousel_media: [{ display_uri: 'https://scontent.cdninstagram.com/first.jpg' }, { video_versions: [{ url: 'https://scontent.cdninstagram.com/second.mp4' }] }]
+          }
+        } } })}</script>`);
+      const post = await page.evaluate(collectPublicPage, { path: '/p/Video/', limit: 12 });
+      assert.equal(post.video, gated ? '' : 'https://scontent.cdninstagram.com/video.mp4');
+      assert.equal(post.publishedAt, gated ? undefined : '2024-01-02T00:00:00.000Z');
+      assert.equal(post.media?.length, gated ? undefined : 2);
+      if (!gated) {
+        assert.ok(post.media[0].preview.startsWith('data:image/jpeg;base64,'));
+        const metadata = await page.evaluate(collectPublicPage, { path: '/p/Video/', limit: 12, metadataOnly: true });
+        assert.equal(metadata.publishedAt, post.publishedAt);
+        assert.equal(metadata.items.length, 0);
+        assert.equal(metadata.preview, undefined);
+        assert.equal(metadata.media[0].preview, undefined);
+      }
+    }
   } finally { await browser.close(); }
 });
 
@@ -133,13 +168,14 @@ test('HTTP lookups handle usernames, profile tags and URLs end to end', async t 
 test('public profile embeds reject mismatched owners, absent data and unsafe thumbnails', () => {
   const html = context => `<script>{"contextJSON":${JSON.stringify(JSON.stringify({ context }))}}</script>`;
   const context = { username: 'deerassociation', graphql_media: [
-    { shortcode_media: { shortcode: 'Safe', display_url: 'https://scontent.cdninstagram.com/safe.jpg' } },
+    { shortcode_media: { shortcode: 'Safe', display_url: 'https://scontent.cdninstagram.com/safe.jpg', taken_at_timestamp: 1704153600 } },
     { shortcode_media: { shortcode: 'Bad', display_url: 'https://evil.example/image.jpg' } },
     { shortcode_media: { shortcode: '../Bad', display_url: 'https://scontent.cdninstagram.com/image.jpg' } }
   ] };
   const data = parseProfileEmbed(html(context), '/deerassociation/');
   assert.equal(data.items.length, 1);
   assert.equal(data.items[0].path, '/deerassociation/p/Safe/');
+  assert.equal(data.items[0].publishedAt, '2024-01-02T00:00:00.000Z');
   assert.throws(() => parseProfileEmbed(html(context), '/anotheruser/'), /unexpected/);
   assert.throws(() => parseProfileEmbed('<h1>Embed unavailable</h1>', '/deerassociation/'), /did not return/);
   assert.throws(() => parseProfileEmbed(html({ ...context, graphql_media: [] }), '/deerassociation/'), /did not expose/);
@@ -187,7 +223,7 @@ test('anonymous feed cursors paginate beyond the preview and preserve profile me
     return Promise.resolve(Response.json({ data: { node: { polaris_ordered_timeline_connection: {
       edges: Array.from({ length: 12 }, (_, i) => ({ node: {
         code: `Batch${batch}Post${i}`, display_uri: `https://scontent.cdninstagram.com/${batch}-${i}.jpg`,
-        caption: { text: `Caption ${batch}-${i}` }
+        caption: { text: `Caption ${batch}-${i}` }, taken_at: i === 0 ? 1704153600 : i === 1 ? -1 : 1e20
       } })),
       page_info: { has_next_page: batch < 2, end_cursor: batch === 0 ? 'after12' : 'after24' }
     } } } }));
@@ -207,6 +243,9 @@ test('anonymous feed cursors paginate beyond the preview and preserve profile me
       assert.equal(data.bio, 'Real public bio');
       assert.equal(data.links[0].url, 'https://deerassociation.com/');
       assert.equal(data.counts.following, 443);
+      assert.equal(data.items[0].publishedAt, '2024-01-02T00:00:00.000Z');
+      assert.equal(data.items[1].publishedAt, undefined);
+      assert.equal(data.items[2].publishedAt, undefined);
       assert.ok(!JSON.stringify(data).includes('fresh-lsd'));
       assert.ok(!JSON.stringify(data).includes('fresh-csrf'));
       for (const item of data.items) all.add(item.path);
@@ -232,7 +271,7 @@ test('public structured post data supplies playable video without reading gated 
   const media = {
     code: 'Video', media_type: 2, display_uri: 'https://scontent.cdninstagram.com/poster.jpg',
     video_versions: [{ url: 'https://evil.example/video.mp4' }, { url: 'https://scontent.cdninstagram.com/video.mp4' }],
-    caption: { text: 'Actual video caption' }, user: { username: 'deerassociation' }
+    caption: { text: 'Actual video caption' }, user: { username: 'deerassociation' }, taken_at: 1704153600
   };
   const html = value => `<meta property="og:title" content="Video">
     <script type="application/json">${JSON.stringify({ data: { xig_polaris_media: value } })}</script>`;
@@ -241,8 +280,24 @@ test('public structured post data supplies playable video without reading gated 
   assert.equal(data.mediaType, 'video');
   assert.equal(data.description, 'Actual video caption');
   assert.equal(data.username, 'deerassociation');
+  assert.equal(data.publishedAt, '2024-01-02T00:00:00.000Z');
   const gated = parsePage(html({ code: 'Video', if_not_gated_logged_out: null, if_gated: media }), '/p/Video/');
   assert.equal(gated.video, '');
+  assert.equal(gated.publishedAt, undefined);
+  const carousel = parsePage(html({ code: 'Video', if_not_gated_logged_out: {
+    ...media, media_type: 8, carousel_media: [
+      { display_uri: 'https://scontent.cdninstagram.com/first.jpg' },
+      { video_versions: [{ url: 'https://scontent.cdninstagram.com/second.mp4' }] },
+      { display_uri: 'https://evil.example/third.jpg' }
+    ]
+  } }), '/p/Video/');
+  assert.equal(carousel.mediaType, 'carousel');
+  assert.equal(carousel.mediaCount, 3);
+  assert.deepEqual(carousel.media, [
+    { image: 'https://scontent.cdninstagram.com/first.jpg', video: '' },
+    { image: '', video: 'https://scontent.cdninstagram.com/second.mp4' }
+  ]);
+  assert.match(carousel.warning, /Some carousel items/);
 });
 
 test('profile parsing keeps public bio and direct links but excludes unsafe links', () => {
@@ -343,26 +398,54 @@ test('embed profile cards open their returned captions without another Instagram
   }
 });
 
-test('web load-more appends beyond 60 posts and reels fetch actual media instead of cached thumbnails', async () => {
+test('web load-more preserves position beyond 60 posts and all dialog close paths stop playing media', async () => {
   const browser = await puppeteer.launch();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     const page = await browser.newPage();
+    const audio = Buffer.alloc(44 + 80000);
+    audio.fill(128, 44);
+    audio.write('RIFF', 0);
+    audio.writeUInt32LE(audio.length - 8, 4);
+    audio.write('WAVEfmt ', 8);
+    audio.writeUInt32LE(16, 16);
+    audio.writeUInt16LE(1, 20);
+    audio.writeUInt16LE(1, 22);
+    audio.writeUInt32LE(8000, 24);
+    audio.writeUInt32LE(8000, 28);
+    audio.writeUInt16LE(1, 32);
+    audio.writeUInt16LE(8, 34);
+    audio.write('data', 36);
+    audio.writeUInt32LE(80000, 40);
     await page.setRequestInterception(true);
     page.on('request', request => {
-      if (new URL(request.url()).hostname === 'scontent.cdninstagram.com') request.respond({ status: 404, body: '' });
+      if (request.url() === 'https://scontent.cdninstagram.com/video.mp4') request.respond({
+        status: 200, contentType: 'audio/wav', headers: { 'Access-Control-Allow-Origin': '*' }, body: audio
+      });
+      else if (new URL(request.url()).hostname === 'scontent.cdninstagram.com') request.respond({ status: 404, body: '' });
       else request.continue();
     });
     await page.evaluateOnNewDocument(() => {
       const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>');
       const originalFetch = globalThis.fetch.bind(globalThis);
       globalThis.videoLookups = 0;
+      globalThis.carouselLookups = 0;
       globalThis.fetch = async (input, options) => {
         const url = new URL(input, location.href);
         if (url.pathname !== '/api/view') return originalFetch(input, options);
         const target = url.searchParams.get('target');
         if (target === '/deerassociation/tagged/') return Response.json({ error: 'Instagram requires sign-in for tagged posts.' }, { status: 400 });
         if (target.includes('/p/')) {
+          if (target.includes('Post0-1')) {
+            globalThis.carouselLookups++;
+            return Response.json({
+              type: 'post', path: target, username: 'deerassociation', mediaType: 'carousel', image,
+              description: 'Actual carousel caption', items: [], media: [
+                { image }, { image, video: 'https://scontent.cdninstagram.com/video.mp4' },
+                { image: image.replace('green', 'blue') }
+              ]
+            });
+          }
           globalThis.videoLookups++;
           return Response.json({
             type: 'post', path: target, username: 'deerassociation', image,
@@ -371,6 +454,7 @@ test('web load-more appends beyond 60 posts and reels fetch actual media instead
           });
         }
         const batch = Number(url.searchParams.get('cursor') || 0);
+        if (globalThis.holdFeedPage) await new Promise(resolve => { globalThis.releaseFeedPage = resolve; });
         if (globalThis.failFeedPage) return Response.json({ error: 'Instagram rate limited this page.' }, { status: 400 });
         return Response.json({
           type: 'profile', source: 'public-timeline', path: '/deerassociation/', username: 'deerassociation',
@@ -379,7 +463,7 @@ test('web load-more appends beyond 60 posts and reels fetch actual media instead
           pagination: batch < 6 ? 'more-may-be-available' : 'limited',
           nextCursor: batch < 6 ? String(batch + 1) : undefined,
           items: Array.from({ length: 12 }, (_, i) => ({
-            kind: batch === 0 && i === 0 ? 'reel' : 'post',
+            kind: batch === 0 && i === 0 ? 'reel' : batch === 0 && i === 1 ? 'carousel' : 'post',
             path: `/deerassociation/p/Post${batch}-${i}/`, image, description: 'Cached thumbnail caption'
           }))
         });
@@ -388,16 +472,29 @@ test('web load-more appends beyond 60 posts and reels fetch actual media instead
     await page.goto(`http://127.0.0.1:${server.address().port}/?target=%40deerassociation`);
     await page.waitForSelector('.load-more');
     for (let batch = 1; batch <= 6; batch++) {
+      await page.$eval('.load-more', button => button.scrollIntoView({ block: 'center' }));
+      const position = await page.evaluate(() => window.scrollY);
       if (batch === 2) {
         await page.evaluate(() => { globalThis.failFeedPage = true; });
         await page.click('.load-more');
         await page.waitForFunction(() => document.querySelector('#result-content .error')?.textContent.includes('rate limited'));
         assert.equal(await page.$eval('.profile-bio', node => node.textContent), 'Public conservation bio');
         assert.equal(await page.$$('.post-card').then(items => items.length), 24);
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.ok(Math.abs(await page.evaluate(() => window.scrollY) - position) <= 5, 'A failed request must preserve scroll position.');
         await page.evaluate(() => { globalThis.failFeedPage = false; });
       }
+      if (batch === 1) await page.evaluate(() => { globalThis.holdFeedPage = true; });
       await page.click('.load-more');
+      if (batch === 1) {
+        await page.waitForFunction(() => typeof globalThis.releaseFeedPage === 'function');
+        assert.equal(await page.$$('.post-card').then(items => items.length), 12);
+        assert.ok(Math.abs(await page.evaluate(() => window.scrollY) - position) <= 5, 'The pending request must not collapse the existing feed.');
+        await page.evaluate(() => { globalThis.holdFeedPage = false; globalThis.releaseFeedPage(); });
+      }
       await page.waitForFunction(count => document.querySelectorAll('.post-card').length === count, {}, (batch + 1) * 12);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.ok(Math.abs(await page.evaluate(() => window.scrollY) - position) <= 5, 'Appending a page must preserve scroll position.');
     }
     assert.equal(await page.$$('.post-card').then(items => items.length), 84);
     assert.equal(await page.$('.load-more'), null);
@@ -407,12 +504,147 @@ test('web load-more appends beyond 60 posts and reels fetch actual media instead
     await page.waitForSelector('.detail video');
     assert.equal(await page.evaluate(() => globalThis.videoLookups), 1);
     assert.equal(await page.$eval('.detail-description', node => node.textContent), 'Actual fetched video caption');
+    for (const method of ['background', 'close button', 'Escape']) {
+      if (method !== 'background') { await page.click('.post-card'); await page.waitForSelector('.detail video'); }
+      await page.$eval('.detail video', async video => { video.muted = true; await video.play(); });
+      await page.waitForFunction(() => document.querySelector('.detail video').currentTime > 0.05);
+      await page.evaluate(() => { globalThis.closedVideo = document.querySelector('.detail video'); });
+      await page.click('.detail-description');
+      assert.equal(await page.$eval('#post-dialog', node => node.open), true);
+      assert.equal(await page.evaluate(() => globalThis.closedVideo.paused), false);
+      if (method === 'background') await page.mouse.click(5, 5);
+      else if (method === 'close button') await page.click('#close-post');
+      else await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('#post-dialog').open);
+      assert.equal(await page.evaluate(() => globalThis.closedVideo.paused), true, `${method} must stop playback.`);
+      assert.equal(await page.evaluate(() => globalThis.closedVideo.getAttribute('src')), null, `${method} must release the media source.`);
+      assert.equal(await page.$('#post-content video'), null);
+    }
+    await page.click('.post-card:nth-child(2)');
+    await page.waitForSelector('.carousel-controls');
+    assert.equal(await page.evaluate(() => globalThis.carouselLookups), 1);
+    assert.equal(await page.$eval('.carousel-count', node => node.textContent), '1 / 3');
+    assert.equal(await page.$eval('[aria-label="Previous carousel item"]', node => node.disabled), true);
+    const firstImage = await page.$eval('.carousel-frame img', node => node.src);
+    await page.click('[aria-label="Next carousel item"]');
+    await page.$eval('.carousel-frame video', async video => { video.muted = true; await video.play(); });
+    await page.waitForFunction(() => document.querySelector('.carousel-frame video').currentTime > 0.05);
+    await page.evaluate(() => { globalThis.carouselVideo = document.querySelector('.carousel-frame video'); });
+    await page.click('[aria-label="Next carousel item"]');
+    assert.equal(await page.evaluate(() => globalThis.carouselVideo.paused), true);
+    assert.equal(await page.evaluate(() => globalThis.carouselVideo.getAttribute('src')), null);
+    assert.notEqual(await page.$eval('.carousel-frame img', node => node.src), firstImage);
+    assert.equal(await page.$eval('.carousel-count', node => node.textContent), '3 / 3');
+    assert.equal(await page.$eval('[aria-label="Next carousel item"]', node => node.disabled), true);
+    await page.click('[aria-label="Previous carousel item"]');
+    assert.equal(await page.$eval('.carousel-frame video', node => node.paused), true);
+    await page.click('[aria-label="Previous carousel item"]');
+    assert.equal(await page.$eval('.carousel-frame img', node => node.src), firstImage);
     await page.click('#close-post');
     await page.locator('.tab:nth-child(3)').click();
     await page.waitForFunction(() => document.querySelector('#result-content .error')?.textContent.includes('sign-in for tagged'));
     assert.equal(await page.$eval('.profile-bio', node => node.textContent), 'Public conservation bio');
     await page.locator('.tab:first-child').click();
     assert.equal(await page.$$('.post-card').then(items => items.length), 84);
+  } finally {
+    await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('website and extension persist dark mode and followed profiles and merge a dated following feed', async () => {
+  const browser = await puppeteer.launch();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    for (const extension of [false, true]) {
+      const context = await browser.createBrowserContext();
+      const page = await context.newPage();
+      await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'light' }]);
+      await page.evaluateOnNewDocument(extension => {
+        const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>');
+        globalThis.metadataRequests = [];
+        const lookup = async (target, metadataOnly) => {
+          const username = target.split('/').filter(Boolean)[0];
+          if (globalThis.failedUser === username) return { error: 'This public profile is unavailable.' };
+          if (target.includes('/p/')) {
+            const code = target.match(/\/p\/([^/]+)/)[1];
+            globalThis.metadataRequests.push({ code, metadataOnly });
+            return { type: 'post', path: target, username, image, items: [], metadataOnly,
+              publishedAt: code === 'Newest' ? '2024-01-04T00:00:00Z' : undefined };
+          }
+          const entries = username === 'deerassociation'
+            ? [['Older', '2024-01-01T00:00:00Z'], ['Shared', '2024-01-03T00:00:00Z'], ['Undated', undefined], ['Invalid', '12']]
+            : [['Newest', undefined], ['Middle', '2024-01-02T00:00:00Z'], ['Shared', '2024-01-03T00:00:00Z']];
+          return {
+            type: 'profile', source: 'public-timeline', username, path: `/${username}/`, description: '',
+            items: entries.map(([code, publishedAt]) => ({
+              path: `/${username}/p/${code}/`, kind: 'post', image, description: code, publishedAt
+            }))
+          };
+        };
+        if (extension) globalThis.browser = { runtime: { id: 'fixture-extension', sendMessage: message => lookup(message.target, message.metadataOnly) } };
+        else {
+          const originalFetch = globalThis.fetch.bind(globalThis);
+          globalThis.fetch = async (input, options) => {
+            const url = new URL(input, location.href);
+            if (url.pathname !== '/api/view') return originalFetch(input, options);
+            const data = await lookup(url.searchParams.get('target'));
+            return Response.json(data, { status: data.error ? 400 : 200 });
+          };
+        }
+      }, extension);
+      await page.goto(`http://127.0.0.1:${server.address().port}/?target=deerassociation`);
+      await page.waitForSelector('.follow-profile');
+      await page.click('.follow-profile');
+      await page.click('#theme-toggle');
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+      assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor), 'rgb(17, 22, 16)');
+      await page.click('#new-search');
+      await page.locator('#query').fill('@nasa');
+      await page.click('#search-form button');
+      await page.waitForFunction(() => document.querySelector('.profile h1')?.textContent === '@nasa');
+      await page.click('.follow-profile');
+      await page.reload();
+      await page.waitForSelector('.follow-profile');
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+      assert.equal(await page.$eval('.follow-profile', node => node.textContent), 'Unfollow');
+      assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('quietly-following'))), ['deerassociation', 'nasa']);
+      await page.click('#following-feed');
+      await page.waitForFunction(() => document.querySelectorAll('.feed-label time').length === 4);
+      assert.deepEqual(await page.$$eval('.feed-label time', nodes => nodes.map(node => node.dateTime)), [
+        '2024-01-04T00:00:00Z', '2024-01-03T00:00:00Z', '2024-01-02T00:00:00Z', '2024-01-01T00:00:00Z'
+      ]);
+      assert.match(await page.$eval('#result-content', node => node.textContent), /2 posts had no publication date and were omitted/);
+      assert.ok(await page.evaluate(() => globalThis.metadataRequests.some(request => request.code === 'Newest')));
+      if (extension) assert.ok(await page.evaluate(() => globalThis.metadataRequests.every(request => request.metadataOnly === true)));
+      await page.evaluate(() => { globalThis.failedUser = 'nasa'; });
+      await page.locator('.feed-heading button').click();
+      await page.waitForFunction(() => document.querySelectorAll('.post-card').length === 2);
+      assert.match(await page.$eval('#result-content', node => node.textContent), /@nasa: This public profile is unavailable/);
+      await page.evaluate(() => { globalThis.failedUser = undefined; });
+      await page.locator('.feed-heading button').click();
+      await page.waitForFunction(() => document.querySelectorAll('.post-card').length === 4);
+      await page.locator('[aria-label="Unfollow @deerassociation"]').click();
+      await page.waitForFunction(() => document.querySelectorAll('.post-card').length === 3);
+      await page.reload();
+      await page.waitForSelector('.feed-label');
+      assert.equal(await page.$eval('#following-feed', node => node.textContent), 'Following (1)');
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+      assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('quietly-following'))), ['nasa']);
+      await page.evaluate(() => localStorage.setItem('quietly-following', 'broken-json'));
+      await page.reload();
+      await page.waitForSelector('#app-notice:not([hidden])');
+      assert.match(await page.$eval('#app-notice', node => node.textContent), /Saved followed profiles could not be read/);
+      await page.click('#new-search');
+      await page.locator('#query').fill('@nasa');
+      await page.click('#search-form button');
+      await page.waitForSelector('.follow-profile');
+      await page.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException('Storage is blocked.', 'SecurityError'); }; });
+      await page.click('.follow-profile');
+      assert.equal(await page.$eval('.follow-profile', node => node.textContent), 'Follow');
+      assert.match(await page.$eval('#app-notice', node => node.textContent), /Local preferences could not be saved/);
+      await context.close();
+    }
   } finally {
     await browser.close();
     await new Promise(resolve => server.close(resolve));

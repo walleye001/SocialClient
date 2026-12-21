@@ -7,11 +7,12 @@
   <title>Quietly</title>
   <link rel="stylesheet" href="./style.css">
   <script src="./config.js" defer></script>
-  <script src="./app.js?v=1.0.4" type="module"></script>
+  <script src="./app.js?v=1.0.5" type="module"></script>
 </head>
 <body>
-  <header><a class="brand" href="./">quietly.</a><button id="new-search" type="button" hidden>New search</button></header>
+  <header><a class="brand" href="./">quietly.</a><nav aria-label="Viewer"><button id="following-feed" type="button">Following</button><button id="theme-toggle" type="button" aria-pressed="false">Dark mode</button><button id="new-search" type="button" hidden>New search</button></nav></header>
   <main>
+    <p id="app-notice" class="message error" role="alert" hidden></p>
     <section id="search-page">
       <form id="search-form">
         <label for="query">Public Instagram viewer</label>
