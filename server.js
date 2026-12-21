@@ -159,6 +159,6 @@ export const server = http.createServer(async (req, res) => {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 3000);
-  const host = process.env.HOST || '127.0.0.1';
-  server.listen(port, host, () => console.log(`Quietly is listening on ${host}:${port}`));
+  const host = process.env.HOST || (process.env.RENDER === 'true' ? '0.0.0.0' : '127.0.0.1');
+  server.listen(port, host, () => console.log(`Quietly is listening on ${host}:${server.address().port}`));
 }
