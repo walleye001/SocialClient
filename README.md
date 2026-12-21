@@ -1,29 +1,48 @@
 # Quietly
 
-A local, Instagram-first viewer for content Instagram returns publicly. It requires Node.js 20.18.1 or later.
+A minimal Instagram viewer: search, profile grid, and individual post dialogs. The same interface runs as a Firefox/Chromium extension or as a GitHub Pages frontend with a Node backend.
+
+## Firefox extension — no Render required
+
+1. Download [the extension ZIP](https://walleye001.github.io/SocialClient/quietly-extension.zip), or run `npm install`, then `npm run build:extension` to build it locally.
+2. Extract the generated ZIP from `web-ext-artifacts` to a folder.
+3. In Firefox 140 or later, open `about:debugging#/runtime/this-firefox`.
+4. Click **Load Temporary Add-on** and select the extracted `manifest.json`.
+5. Click Quietly's toolbar icon. Search for a username or paste an Instagram post link.
+
+Temporary add-ons are removed when Firefox restarts. A permanent installation requires Mozilla signing; this project does not yet have a signed distribution. Do not disable Firefox's extension-signing protections. For Chromium browsers, use **Load unpacked** on the extensions page instead.
+
+The extension asks for scripting permission and access to Instagram. It reuses a matching Instagram tab if one is already open, preserving the posts you have loaded there; otherwise it opens an inactive temporary tab on your connection. It reads the visible page and uses public “Show more posts”/scroll loading when available. Temporary tabs are closed afterward; your existing tabs are left open. The content is displayed in the extension's own page, not sent to Render or another provider. It does not collect passwords or copy cookies, but the Instagram tab uses your browser's existing session if you are signed in. This is not anonymous browsing.
+
+**Load more posts** requests increasingly larger public grids, up to 60 posts per request. It is not a promise of 60 results: Instagram can stop loading sooner or require sign-in. The extension does not dismiss non-closeable gates, solve challenges, or access private content. Each post opens with its returned caption and public image/video preview; complete carousel and story playback are not guaranteed.
+
+## Local Node app
+
+Requires Node.js 22.12.0 or later.
 
 ```powershell
 npm install
 npm start
 ```
 
-Open http://127.0.0.1:3000. Enter an exact username or an Instagram profile, post, reel, or story URL. Shareable app URLs preserve the requested target. For name or topic searches, the optional web-search link opens Google; it is not Instagram's own search.
+Open http://127.0.0.1:3000. Public HTML is tried first; profile requests can use a temporary headless Chromium browser to render and collect additional visible links. Browser requests are serialized to limit resource use. Puppeteer downloads Chromium during installation into `.cache`, which is not committed. The host must support Chromium and its system dependencies.
 
-## GitHub Pages deployment
+If a profile cannot be loaded, paste individual public post links into **Add links copied from the public profile**. Returned posts and their related previews form an explicitly labeled reconstructed collection, not a fabricated complete profile. Collections live only in the viewer page's memory and disappear on reload.
 
-GitHub Pages hosts only the frontend. The Node backend must be hosted separately on a service that supports long-running Node applications and outbound HTTPS.
+## GitHub Pages + Render
 
-1. Deploy this repository to a Node host. Use `npm install` as the install command and `npm start` as the start command. On Render, the server automatically binds to `0.0.0.0` when Render supplies `RENDER=true`; on other hosts set `HOST` to `0.0.0.0`. Set `ALLOWED_ORIGIN` to your Pages origin, for example `https://walleye001.github.io` (no trailing slash or repository path). The host should provide `PORT`. If an existing `HOST` variable is set to localhost, remove it or change it to `0.0.0.0`.
-   If `ALLOWED_ORIGIN` is omitted, the backend allows `https://walleye001.github.io` by default. For another Pages owner or a custom domain, set `ALLOWED_ORIGIN` to that exact origin.
-2. In GitHub repository settings, under **Secrets and variables → Actions → Variables**, create `API_BASE_URL` with the backend's public HTTPS origin, for example `https://your-backend.example.com` (no path or trailing slash). It is public configuration, not a secret.
-3. Under **Settings → Pages**, choose **GitHub Actions** as the source. Push to `main` or run the **Deploy GitHub Pages** workflow manually.
+1. Deploy the repository as a Render Node Web Service. Use `npm ci` as the build command and `npm start` as the start command. Puppeteer's browser download must run during the build.
+2. Render supplies `PORT` and `RENDER=true`; the app then binds to `0.0.0.0`. Remove any `HOST=127.0.0.1` variable.
+3. Set `ALLOWED_ORIGIN` to your Pages origin, such as `https://walleye001.github.io`, with no trailing slash or repository path. That origin is the default if the variable is omitted.
+4. Set the GitHub Actions repository variable `API_BASE_URL` to your Render HTTPS origin, with no path.
+5. Choose **GitHub Actions** under repository **Settings → Pages**, then run **Deploy GitHub Pages**.
 
-If `API_BASE_URL` is not set, Pages can deploy the interface but live lookups will display a configuration error. Changing the variable requires rerunning the workflow. The backend must be reachable over HTTPS; the browser sends requests to it directly. CORS allows the specified Pages origin but is not authentication or abuse prevention: anyone who knows the backend URL can send it requests. Use appropriate host-level rate limiting and monitoring before making it public.
+GitHub Pages cannot run the backend. Render free services can sleep, and Chromium can exceed free-tier resource limits or fail if system dependencies are missing. Instagram may return different content to your browser and Render. A working local browser does not prove hosted access will work.
 
-The app reads public Instagram HTML using a Googlebot user-agent, which can return a different public rendering from a normal browser. It displays the previews, highlights, and media URLs that rendering exposes. Instagram can change, limit, or block these responses at any time. Full search, complete feeds, pagination, carousel items, video playback, active stories, tagged posts, and private or sign-in-only content are not guaranteed. The app does not bypass login or private-account controls.
+## Privacy and limitations
 
-## Privacy
+There are no app accounts, analytics, or saved viewing history. Instagram receives requests; preview media loads from Instagram/Meta CDNs. In web mode, Render and its infrastructure can observe and log requests. CORS restricts browser reads to the configured origin, but is not authentication or abuse protection; use host-level rate limiting before exposing a busy backend publicly.
 
-By default the app listens on localhost, has no accounts, analytics, or request-history storage. Instagram receives page requests from the machine running the backend; media loads directly from Instagram/Meta CDNs in the browser, exposing the browser's network address to them. When deployed, the backend host and any infrastructure in front of it can observe requests and may keep logs. Clicking the optional Google search sends the entered query to Google. External Instagram links may require login. This is not anonymous browsing or a privacy proxy.
+Only public content returned by the source is displayed. Neither mode guarantees a complete feed, active stories, tagged posts, full Instagram search, or playback of every video/carousel. Search accepts usernames and direct links; it is not Instagram's keyword-search API.
 
-Run tests with `npm test`.
+Run `npm test` and `npm run lint:extension` for validation.

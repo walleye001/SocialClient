@@ -1,11 +1,16 @@
 const form = document.querySelector('#search-form');
 const input = document.querySelector('#query');
+const searchPage = document.querySelector('#search-page');
 const results = document.querySelector('#results');
 const content = document.querySelector('#result-content');
-const heading = document.querySelector('#result-heading');
-const webSearch = document.querySelector('#web-search');
-let currentRequest;
-let currentProfile;
+const newSearch = document.querySelector('#new-search');
+const dialog = document.querySelector('#post-dialog');
+const postContent = document.querySelector('#post-content');
+const collections = new Map();
+let pageRequest;
+let postRequest;
+let limit = 12;
+let activeProfile;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -14,29 +19,63 @@ function element(tag, className, text) {
   return node;
 }
 
-function updateWebSearch() {
-  webSearch.href = `https://www.google.com/search?q=${encodeURIComponent(`site:instagram.com ${input.value.trim()}`)}`;
-}
-
 function image(src, alt, className) {
   const img = element('img', className);
   img.src = src;
   img.alt = alt;
   img.loading = 'lazy';
   img.referrerPolicy = 'no-referrer';
+  img.addEventListener('error', () => {
+    img.insertAdjacentElement('afterend', element('span', 'media-error', 'Preview unavailable'));
+  }, { once: true });
   return img;
 }
 
-function openExternal(path) {
-  const link = element('a', 'external-link', 'Open on Instagram ↗');
+function externalLink(path, label = 'Instagram ↗') {
+  const link = element('a', 'external-link', label);
   link.href = `https://www.instagram.com${path}`;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   return link;
 }
 
-function showMessage(message, isError = false) {
-  content.replaceChildren(element('div', isError ? 'message error' : 'message', message));
+async function fetchData(target, controller, requestedLimit = 12) {
+  const extension = globalThis.browser || globalThis.chrome;
+  if (extension?.runtime?.id) {
+    const data = await extension.runtime.sendMessage({ type: 'quietly-view', target, limit: requestedLimit });
+    if (!data || data.error) throw new Error(data?.error || 'The extension could not collect this page.');
+    return data;
+  }
+  const api = window.QUIETLY_API_BASE || '';
+  if (!api && !['localhost', '127.0.0.1'].includes(location.hostname)) {
+    throw new Error('The viewer backend is not configured.');
+  }
+  const timer = setTimeout(() => controller.abort(new Error('The backend timed out. It may be waking up; please retry.')), 110000);
+  try {
+    const response = await fetch(`${api}/api/view?target=${encodeURIComponent(target)}&limit=${requestedLimit}`, { signal: controller.signal });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || `Request failed (HTTP ${response.status}).`);
+    return data;
+  } finally { clearTimeout(timer); }
+}
+
+function remember(data) {
+  if (!data.username) return;
+  const key = data.username.toLowerCase();
+  const items = collections.get(key) || new Map();
+  const related = data.type === 'post'
+    ? data.items.filter(item => item.path.split('/').filter(Boolean)[0]?.toLowerCase() === key)
+    : data.items;
+  const incoming = data.type === 'post' && (data.image || data.video)
+    ? [{ path: data.path, image: data.image, kind: data.path.includes('/reel/') ? 'reel' : 'post', label: data.description || 'Post' }, ...related]
+    : related;
+  for (const item of incoming) {
+    if (item.kind !== 'highlight') {
+      const code = item.path.match(/\/(?:p|reel|tv)\/([^/]+)/)?.[1];
+      if (code) items.set(code, item);
+    }
+  }
+  collections.set(key, items);
 }
 
 function renderItems(items, emptyMessage) {
@@ -45,47 +84,122 @@ function renderItems(items, emptyMessage) {
   for (const item of items) {
     const button = element('button', 'post-card');
     button.type = 'button';
-    button.setAttribute('aria-label', item.label);
-    button.append(image(item.image, item.label));
-    button.append(element('span', 'card-type', item.kind === 'reel' ? '▶ REEL' : item.kind === 'highlight' ? '✳ HIGHLIGHT' : '↗ POST'));
-    button.addEventListener('click', () => navigate(item.path));
+    button.setAttribute('aria-label', item.label || 'Open post');
+    if (item.image) button.append(image(item.image, item.label || 'Post preview'));
+    else button.append(element('span', '', 'No thumbnail available'));
+    if (item.kind !== 'post') button.append(element('span', 'card-type', item.kind === 'reel' ? '▶' : 'Highlight'));
+    button.addEventListener('click', () => openPost(item.path));
     grid.append(button);
   }
   return grid;
 }
 
+function renderImport(username) {
+  const details = element('details', 'import');
+  details.append(element('summary', '', 'Add links copied from the public profile'));
+  details.append(element('p', '', 'Paste post or reel URLs, one per line. They load individually; this does not unlock the full feed. Links are collected only in this page session.'));
+  const importForm = element('form');
+  const textarea = element('textarea');
+  textarea.setAttribute('aria-label', 'Post and reel links');
+  textarea.placeholder = 'https://www.instagram.com/p/.../';
+  textarea.required = true;
+  const button = element('button', '', 'Add posts');
+  button.type = 'submit';
+  const feedback = element('p', 'import-feedback');
+  importForm.append(textarea, button, feedback);
+  importForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const links = textarea.value.trim().split(/\s+/);
+    if (links.length > 24) { feedback.textContent = 'Add at most 24 links at a time.'; return; }
+    button.disabled = true;
+    const controller = pageRequest;
+    const failures = [];
+    let added = 0;
+    try {
+      for (const link of links) {
+        try {
+          const data = await fetchData(link, controller);
+          if (data.type !== 'post') throw new Error('Use a post or reel link.');
+          if (!data.image && !data.video) throw new Error('No media preview was returned.');
+          if (!data.username || data.username.toLowerCase() !== username.toLowerCase()) throw new Error('The post owner does not match this profile.');
+          remember(data);
+          added++;
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          failures.push(`${link}: ${error.message}`);
+        }
+      }
+      if (controller.signal.aborted) return;
+      if (added) renderCollected(username);
+      if (failures.length) {
+        const message = element('div', 'message error', `Some links could not be added:\n${failures.join('\n')}`);
+        if (added) content.append(message);
+        else feedback.replaceChildren(message);
+      } else if (!added) feedback.textContent = 'No posts were added.';
+    } finally { button.disabled = false; }
+  });
+  details.append(importForm);
+  return details;
+}
+
+function renderCollected(username, warning) {
+  activeProfile = { type: 'collected', username, warning };
+  content.replaceChildren();
+  content.append(element('h1', '', `@${username}`));
+  content.append(element('p', 'availability', 'Reconstructed from individual public post previews. Profile metadata and the complete feed have not been loaded.'));
+  if (warning) content.append(element('div', 'message error', warning));
+  const items = [...(collections.get(username.toLowerCase())?.values() || [])];
+  content.append(element('p', 'count', `${items.length} collected posts`));
+  content.append(renderItems(items, 'Paste a public post link below to start reconstructing this profile.'));
+  content.append(renderImport(username));
+}
+
 function renderProfile(data) {
-  currentProfile = data.username;
+  activeProfile = data;
+  remember(data);
+  const available = [...(collections.get(data.username.toLowerCase())?.values() || []), ...data.items.filter(item => item.kind === 'highlight')];
   const profile = element('div', 'profile');
   if (data.image) profile.append(image(data.image, `${data.username} profile picture`, 'avatar'));
   const info = element('div', 'profile-info');
-  info.append(element('div', 'profile-label', 'PUBLIC PROFILE'));
-  info.append(element('h3', '', data.title.split(' • ')[0] || `@${data.username}`));
-  info.append(element('p', '', data.description));
-  info.append(openExternal(data.path));
+  info.append(element('h1', '', `@${data.username}`));
+  const stats = data.description.match(/^([\d.,KMB]+)\s+Followers,\s*([\d.,KMB]+)\s+Following,\s*([\d.,KMB]+)\s+Posts/i);
+  if (stats) {
+    const row = element('div', 'stats');
+    for (const [value, label] of [[stats[3], 'posts'], [stats[1], 'followers'], [stats[2], 'following']]) {
+      const stat = element('span');
+      stat.append(element('strong', '', value), document.createTextNode(` ${label}`));
+      row.append(stat);
+    }
+    info.append(row);
+  }
+  const bio = data.description.match(/on Instagram:\s*"([\s\S]*)"\s*$/)?.[1];
+  info.append(element('p', '', bio || data.description));
+  info.append(externalLink(data.path));
   profile.append(info);
   content.append(profile);
+  if (data.warning) content.append(element('div', 'message error', data.warning));
+  const list = element('div');
   const tabs = element('div', 'tabs');
-  const currentTab = data.path.toLowerCase().includes('/reels/') ? 'reels' : data.path.toLowerCase().includes('/tagged/') ? 'tagged' : 'posts';
-  for (const [label, tab] of [['Posts', 'posts'], ['Reels', 'reels'], ['Highlights', 'highlights'], ['Tagged', 'tagged']]) {
-    const button = element('button', tab === currentTab ? 'tab active' : 'tab', label);
+  for (const [label, kind] of [['Posts', 'all'], ['Reels', 'reel'], ['Highlights', 'highlight']]) {
+    const button = element('button', kind === 'all' ? 'tab active' : 'tab', label);
     button.type = 'button';
     button.addEventListener('click', () => {
-      if (tab === 'highlights') {
-        tabs.querySelectorAll('button').forEach(el => el.classList.remove('active'));
-        button.classList.add('active');
-        list.replaceChildren(renderItems(data.items.filter(item => item.kind === 'highlight'), 'No public highlights were returned. Active stories may require sign-in.'));
-      } else {
-        navigate(`/${currentProfile}/${tab === 'posts' ? '' : `${tab}/`}`);
-      }
+      tabs.querySelectorAll('button').forEach(tab => tab.classList.remove('active'));
+      button.classList.add('active');
+      const items = available.filter(item => kind === 'all' ? item.kind !== 'highlight' : item.kind === kind);
+      list.replaceChildren(renderItems(items, 'Instagram did not return public previews for this tab.'));
     });
     tabs.append(button);
   }
-  content.append(tabs);
-  const list = element('div', 'item-list');
-  list.append(renderItems(data.items.filter(item => item.kind !== 'highlight'), 'No public previews were returned for this tab. Instagram may require sign-in or limit this content.'));
-  content.append(list);
-  content.append(element('p', 'availability', 'Showing only previews returned by Instagram. This is not necessarily the complete feed.'));
+  content.append(tabs, list);
+  list.append(renderItems(available.filter(item => item.kind !== 'highlight'), 'No public posts were returned.'));
+  content.append(element('p', 'availability', `${available.filter(item => item.kind !== 'highlight').length} public previews. ${data.pagination === 'limited' || data.pagination === 'sign-in-required' ? 'Instagram stopped returning additional posts.' : 'This is not necessarily the complete feed.'}`));
+  if (data.pagination === 'more-may-be-available' && limit < 60) {
+    const more = element('button', 'load-more', 'Load more posts');
+    more.addEventListener('click', () => { limit += 12; loadTarget(data.path); });
+    content.append(more);
+  }
+  content.append(renderImport(data.username));
 }
 
 function renderDetail(data) {
@@ -97,70 +211,100 @@ function renderDetail(data) {
     video.preload = 'metadata';
     video.src = data.video;
     if (data.image) video.poster = data.image;
+    video.addEventListener('error', () => video.insertAdjacentElement('afterend', element('p', 'message error', 'Video playback is unavailable.')), { once: true });
     detail.append(video);
-  } else if (data.image) {
-    detail.append(image(data.image, 'Instagram content preview', 'detail-media'));
-  }
+  } else if (data.image) detail.append(image(data.image, 'Instagram post', 'detail-media'));
   const copy = element('div', 'detail-copy');
-  copy.append(element('div', 'profile-label', data.type === 'story' ? 'STORY PREVIEW' : 'POST PREVIEW'));
-  copy.append(element('h3', '', data.type === 'story' ? 'A closer look.' : 'A little closer.'));
+  if (data.username) copy.append(element('h1', '', `@${data.username}`));
   copy.append(element('p', 'detail-description', data.description || data.title));
-  if (!data.video) copy.append(element('p', 'availability', 'Only the public preview is available. Video, carousel items, or story playback may not be provided.'));
-  copy.append(openExternal(data.path));
+  if (!data.video) copy.append(element('p', 'availability', 'Public preview only. Video and additional carousel items may not be provided.'));
+  copy.append(externalLink(data.path, 'Original post ↗'));
   detail.append(copy);
-  content.append(detail);
+  postContent.replaceChildren(detail);
+}
+
+async function openPost(path) {
+  postRequest?.abort();
+  const controller = new AbortController();
+  postRequest = controller;
+  postContent.replaceChildren(element('div', 'post-status', 'Loading post…'));
+  if (!dialog.open) dialog.showModal();
+  try {
+    const data = await fetchData(path, controller);
+    if (controller.signal.aborted) return;
+    remember(data);
+    renderDetail(data);
+  } catch (error) {
+    if (controller.signal.aborted && error.name === 'AbortError') return;
+    postContent.replaceChildren(element('div', 'post-status error', error.message));
+  }
 }
 
 async function loadTarget(target) {
-  currentRequest?.abort();
-  const request = new AbortController();
-  currentRequest = request;
+  pageRequest?.abort();
+  postRequest?.abort();
+  activeProfile = null;
+  dialog.close();
+  const controller = new AbortController();
+  pageRequest = controller;
+  searchPage.hidden = true;
   results.hidden = false;
-  heading.textContent = 'The good stuff.';
-  showMessage('Finding your little corner of Instagram…');
+  newSearch.hidden = false;
+  content.replaceChildren(element('div', 'message', 'Loading public profile…'));
   try {
-    const apiBase = window.QUIETLY_API_BASE;
-    if (!apiBase && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
-      throw new Error('The live viewer is not configured. Set the GitHub Pages API_BASE_URL variable and redeploy after hosting the backend.');
-    }
-    const response = await fetch(`${apiBase}/api/view?target=${encodeURIComponent(target)}`, { signal: request.signal });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Unable to load this page.');
+    const data = await fetchData(target, controller, limit);
+    if (controller.signal.aborted) return;
     content.replaceChildren();
     if (data.type === 'profile') renderProfile(data);
-    else renderDetail(data);
+    else {
+      remember(data);
+      if (data.username) renderCollected(data.username);
+      else content.append(element('h1', '', 'Public post'));
+      renderDetail(data);
+      dialog.showModal();
+    }
   } catch (error) {
-    if (error.name !== 'AbortError') showMessage(error.message || 'Unable to load this page.', true);
+    if (controller.signal.aborted && error.name === 'AbortError') return;
+    const username = target.replace(/^@|^\/|\/$/g, '');
+    if (/^[a-zA-Z0-9._]{1,30}$/.test(username)) renderCollected(username, error.message);
+    else content.replaceChildren(element('div', 'message error', error.message));
   }
 }
 
 function navigate(target) {
-  history.pushState({ target }, '', `${location.pathname}?target=${encodeURIComponent(target)}`);
+  limit = 12;
+  history.pushState({}, '', `${location.pathname}?target=${encodeURIComponent(target)}`);
   loadTarget(target);
 }
 
-form.addEventListener('submit', event => {
-  event.preventDefault();
-  const query = input.value.trim();
-  if (query) navigate(query);
-});
-document.querySelectorAll('.example').forEach(button => button.addEventListener('click', () => {
-  input.value = button.dataset.query;
-  updateWebSearch();
-  navigate(input.value);
-}));
-document.querySelector('#clear').addEventListener('click', () => {
-  currentRequest?.abort();
+function home() {
+  pageRequest?.abort();
+  postRequest?.abort();
+  activeProfile = null;
+  dialog.close();
+  searchPage.hidden = false;
   results.hidden = true;
+  newSearch.hidden = true;
   content.replaceChildren();
-  history.pushState({}, '', location.pathname);
+  input.focus();
+}
+
+form.addEventListener('submit', event => { event.preventDefault(); if (input.value.trim()) navigate(input.value.trim()); });
+newSearch.addEventListener('click', () => { history.pushState({}, '', location.pathname); home(); });
+document.querySelector('#close-post').addEventListener('click', () => dialog.close());
+dialog.addEventListener('close', () => {
+  postRequest?.abort();
+  if (!activeProfile) return;
+  if (activeProfile.type === 'collected') renderCollected(activeProfile.username, activeProfile.warning);
+  else {
+    content.replaceChildren();
+    renderProfile(activeProfile);
+  }
 });
-input.addEventListener('input', updateWebSearch);
 window.addEventListener('popstate', () => {
+  limit = 12;
   const target = new URLSearchParams(location.search).get('target');
-  if (target) { input.value = target; updateWebSearch(); loadTarget(target); }
-  else { currentRequest?.abort(); results.hidden = true; content.replaceChildren(); }
+  if (target) loadTarget(target); else home();
 });
-updateWebSearch();
-const initialTarget = new URLSearchParams(location.search).get('target');
-if (initialTarget) { input.value = initialTarget; updateWebSearch(); loadTarget(initialTarget); }
+const initial = new URLSearchParams(location.search).get('target');
+if (initial) { input.value = initial; loadTarget(initial); }

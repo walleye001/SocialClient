@@ -22,6 +22,13 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - name: Package browser extension
+        run: |
+          mkdir extension-package
+          cp manifest.json extension-package/
+          cp -r extension public extension-package/
+          cd extension-package
+          zip -qr ../public/quietly-extension.zip .
       - name: Configure backend URL
         env:
           API_BASE_URL: ${{ vars.API_BASE_URL }}

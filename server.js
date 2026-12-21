@@ -4,35 +4,12 @@ import { parseDocument } from 'htmlparser2';
 import { findAll, getAttributeValue, textContent } from 'domutils';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { renderPublicPage } from './browser.js';
+import { normalizeTarget } from './public/target.js';
+export { normalizeTarget } from './public/target.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const origin = 'https://www.instagram.com';
-const reserved = new Set(['accounts', 'about', 'api', 'explore', 'reels', 'stories', 'p', 'reel', 'tv', 'direct', 'developer', 'legal', 'web']);
-
-export function normalizeTarget(input) {
-  let value = String(input || '').trim();
-  if (!value || value.length > 500) throw new Error('Enter an Instagram username or link.');
-  if (/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$|[?#])/i.test(value)) throw new Error('Enter a valid Instagram username or link.');
-  if (/^@?[a-zA-Z0-9._]{1,30}$/.test(value)) value = `/${value.replace(/^@/, '')}/`;
-  let url;
-  try {
-    url = new URL(value, origin);
-  } catch {
-    throw new Error('Enter a valid Instagram username or link.');
-  }
-  if (url.protocol !== 'https:' || !['instagram.com', 'www.instagram.com'].includes(url.hostname) || url.username || url.password || url.port) {
-    throw new Error('Only Instagram links are supported.');
-  }
-  const parts = url.pathname.split('/').filter(Boolean);
-  const user = '[a-zA-Z0-9._]{1,30}';
-  const code = '[a-zA-Z0-9_-]{1,50}';
-  const p = '/' + parts.join('/') + '/';
-  const valid = new RegExp(`^/(?:${user}/(?:reels/|tagged/)?|(?:${user}/)?(?:p|reel|tv)/${code}/|stories/(?:${user}/${code}|highlights/[0-9]+)/)$`, 'i').test(p);
-  if (!valid || (parts.length === 1 && reserved.has(parts[0].toLowerCase()))) {
-    throw new Error('Use a profile, post, reel, or story link.');
-  }
-  return p;
-}
 
 function mediaUrl(value) {
   try {
@@ -53,6 +30,14 @@ export function parsePage(html, target) {
   const isPost = parts.some(p => ['p', 'reel', 'tv'].includes(p));
   const isStory = parts[0] === 'stories';
   const type = isPost ? 'post' : isStory ? 'story' : 'profile';
+  const canonical = meta('og:url');
+  let postOwner = '';
+  try {
+    const canonicalPath = normalizeTarget(canonical);
+    const match = canonicalPath.match(/^\/([a-zA-Z0-9._]+)\/(?:p|reel|tv)\//);
+    postOwner = match?.[1] || '';
+  } catch { /* Canonical metadata is optional. */ }
+  if (!postOwner && isPost) postOwner = description.match(/comments?\s*-\s*([a-zA-Z0-9._]+)\s+on\s/i)?.[1] || '';
   const items = [];
   const seen = new Set();
   for (const el of tags('a')) {
@@ -72,15 +57,15 @@ export function parsePage(html, target) {
     items.push({ path: dest, kind, image, label: getAttributeValue(el, 'aria-label') || getAttributeValue(img, 'alt') || kind });
   }
   return {
-    type, path: target, username: type === 'profile' ? parts[0] : '',
+    type, path: target, username: type === 'profile' ? parts[0] : postOwner,
     title: meta('og:title') || (tags('title')[0] ? textContent(tags('title')[0]) : ''),
     description, image: mediaUrl(meta('og:image')),
-    video: mediaUrl(meta('og:video') || meta('og:video:url') || meta('og:video:secure_url')),
+    video: mediaUrl(meta('og:video') || meta('og:video:url') || meta('og:video:secure_url') || attr(tags('video')[0], 'src')),
     items
   };
 }
 
-async function fetchPage(target) {
+async function fetchPublicHtml(target) {
   let url = new URL(target, origin);
   for (let count = 0; count < 4; count++) {
     const response = await fetch(url, {
@@ -95,6 +80,27 @@ async function fetchPage(target) {
       if (url.protocol !== 'https:' || !['instagram.com', 'www.instagram.com'].includes(url.hostname) || url.port || url.username || url.password) throw new Error('Instagram redirected to an unsupported address.');
       if (url.pathname.startsWith('/accounts/login')) throw new Error('Instagram requires sign-in for this content, so it is unavailable here.');
       continue;
+    }
+
+    async function fetchPage(target, limit) {
+      let plain;
+      let plainError;
+      try { plain = await fetchPublicHtml(target); }
+      catch (error) { plainError = error; }
+      const profile = !/(?:^|\/)(p|reel|tv|stories)\//.test(target);
+      if (plain && (!profile || plain.items.filter(item => item.kind !== 'highlight').length >= limit)) {
+        return { ...plain, source: 'public-html', pagination: profile ? 'more-may-be-available' : 'unavailable' };
+      }
+      if (!profile) throw plainError;
+      try {
+        const rendered = await renderPublicPage(target, limit);
+        const result = parsePage(rendered.html, target);
+        if (!result.title || /^(login|log in|instagram)\s*[•|]/i.test(result.title)) throw new Error('Instagram did not expose a public profile.');
+        return { ...result, source: 'public-browser', pagination: rendered.pagination };
+      } catch (error) {
+        if (plain) return { ...plain, source: 'public-html', pagination: 'limited', warning: `More posts could not be collected: ${error.message}` };
+        throw new Error(`${plainError?.message || 'Public profile unavailable.'} Browser attempt: ${error.message}`);
+      }
     }
     if (response.status === 404) throw new Error('This Instagram page was not found or is unavailable.');
     if (!response.ok) throw new Error(`Instagram returned HTTP ${response.status}. Please try again later.`);
@@ -140,7 +146,9 @@ export const server = http.createServer(async (req, res) => {
     }
     try {
       const target = normalizeTarget(url.searchParams.get('target'));
-      const result = await fetchPage(target);
+      const limit = Number(url.searchParams.get('limit') || 12);
+      if (!Number.isInteger(limit) || limit < 12 || limit > 60) throw new Error('The post limit must be an integer from 12 to 60.');
+      const result = await fetchPage(target, limit);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(result));
     } catch (error) {
       res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: error.message || 'Unable to load Instagram content.' }));

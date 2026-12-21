@@ -5,13 +5,19 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "lint:extension": "web-ext lint --ignore-files node_modules .cache web-ext-artifacts .git .github",
+    "build:extension": "web-ext build --overwrite-dest --ignore-files node_modules .cache web-ext-artifacts .git .github server.js browser.js test.js README.md package.json package-lock.json .puppeteerrc.cjs"
   },
   "dependencies": {
     "domutils": "^3.2.2",
-    "htmlparser2": "^10.0.0"
+    "htmlparser2": "^10.0.0",
+    "puppeteer": "^26.3.0"
   },
   "engines": {
-    "node": ">=20.18.1"
+    "node": ">=22.12.0"
+  },
+  "devDependencies": {
+    "web-ext": "^10.10.0"
   }
 }
