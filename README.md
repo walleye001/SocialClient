@@ -41,6 +41,8 @@ If a profile cannot be loaded, paste individual public post links into **Add lin
 
 GitHub Pages cannot run the backend. Render free services can sleep, and Chromium can exceed free-tier resource limits or fail if system dependencies are missing. Instagram may return different content to your browser and Render. A working local browser does not prove hosted access will work.
 
+If the regular public profile request fails or exposes no posts, the backend tries Instagram's public profile embed before launching Chromium. That embed can expose six posts with their captions, thumbnails, follower count and total post count even when the normal profile redirects to sign-in. The backend also loads one of those public posts to collect additional same-profile links, deduplicated by shortcode; other profiles' recommendations are excluded. The viewer reconstructs the returned posts and opens already-returned captions without another post lookup. It labels this limited source explicitly; missing bio/following data and the remaining feed are not fabricated. Embeds may be disabled or unavailable for a profile.
+
 ## Privacy and limitations
 
 There are no app accounts, analytics, or saved viewing history. Instagram receives requests; preview media loads from Instagram/Meta CDNs. In web mode, Render and its infrastructure can observe and log requests. CORS restricts browser reads to the configured origin, but is not authentication or abuse protection; use host-level rate limiting before exposing a busy backend publicly.

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer';
-import { normalizeTarget, parsePage, server } from './server.js';
+import { normalizeTarget, parsePage, parseProfileEmbed, server } from './server.js';
 import { collectPublicPage } from './extension/collect.js';
 
 test('normalizes supported usernames and Instagram links', () => {
@@ -60,6 +60,25 @@ test('HTTP lookups handle usernames, profile tags and URLs end to end', async t 
   t.mock.method(globalThis, 'fetch', (input, options) => {
     const url = new URL(input);
     if (url.hostname !== 'www.instagram.com') return originalFetch(input, options);
+    if (url.pathname === '/deerassociation/') return Promise.resolve(new Response(null, {
+      status: 302, headers: { location: '/accounts/login/' }
+    }));
+    if (url.pathname === '/deerassociation/embed/') {
+      const context = {
+        username: 'deerassociation', full_name: 'National Deer Association',
+        followers_count: 141616, posts_count: 2368,
+        graphql_media: Array.from({ length: 6 }, (_, i) => ({ shortcode_media: {
+          shortcode: `Public${i}`, display_url: `https://scontent.cdninstagram.com/${i}.jpg`,
+          is_video: i === 0, edge_media_to_caption: { edges: [{ node: { text: `Caption ${i}` } }] }
+        } }))
+      };
+      return Promise.resolve(new Response(`<script>{"contextJSON":${JSON.stringify(JSON.stringify({ context }))}}</script>`));
+    }
+    if (url.pathname === '/deerassociation/p/Public1/') return Promise.resolve(new Response(`
+      <meta property="og:title" content="Public post">
+      <a href="/deerassociation/reel/Public0/"><img src="https://scontent.cdninstagram.com/duplicate.jpg"></a>
+      <a href="/deerassociation/p/Extra/"><img src="https://scontent.cdninstagram.com/extra.jpg"></a>
+      <a href="/anotheruser/p/Other/"><img src="https://scontent.cdninstagram.com/other.jpg"></a>`));
     const post = url.pathname.includes('/p/');
     const links = Array.from({ length: 12 }, (_, i) => `<a href="/nasa/p/Test${i}/"><img src="https://scontent.cdninstagram.com/${i}.jpg"></a>`).join('');
     return Promise.resolve(new Response(`<meta property="og:title" content="NASA (@nasa)">
@@ -75,6 +94,16 @@ test('HTTP lookups handle usernames, profile tags and URLs end to end', async t 
       assert.equal(response.status, 200, `${input}: ${JSON.stringify(data)}`);
       assert.equal(data.path, '/nasa/');
       assert.equal(data.username, 'nasa');
+      const fallback = await originalFetch(`${base}/api/view?target=%40deerassociation`);
+      const embed = await fallback.json();
+      assert.equal(fallback.status, 200, JSON.stringify(embed));
+      assert.equal(embed.source, 'public-embed');
+      assert.equal(embed.username, 'deerassociation');
+      assert.equal(embed.items.length, 7);
+      assert.equal(embed.items[0].description, 'Caption 0');
+      assert.equal(embed.items[6].path, '/deerassociation/p/Extra/');
+      assert.deepEqual(embed.counts, { posts: 2368, followers: 141616 });
+      assert.equal(embed.pagination, 'limited');
       assert.equal(data.items.length, 12);
     }
     const response = await originalFetch(`${base}/api/view?target=${encodeURIComponent('www.instagram.com/p/Test0/?igsh=test')}`);
@@ -86,6 +115,21 @@ test('HTTP lookups handle usernames, profile tags and URLs end to end', async t 
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test('public profile embeds reject mismatched owners, absent data and unsafe thumbnails', () => {
+  const html = context => `<script>{"contextJSON":${JSON.stringify(JSON.stringify({ context }))}}</script>`;
+  const context = { username: 'deerassociation', graphql_media: [
+    { shortcode_media: { shortcode: 'Safe', display_url: 'https://scontent.cdninstagram.com/safe.jpg' } },
+    { shortcode_media: { shortcode: 'Bad', display_url: 'https://evil.example/image.jpg' } },
+    { shortcode_media: { shortcode: '../Bad', display_url: 'https://scontent.cdninstagram.com/image.jpg' } }
+  ] };
+  const data = parseProfileEmbed(html(context), '/deerassociation/');
+  assert.equal(data.items.length, 1);
+  assert.equal(data.items[0].path, '/deerassociation/p/Safe/');
+  assert.throws(() => parseProfileEmbed(html(context), '/anotheruser/'), /unexpected/);
+  assert.throws(() => parseProfileEmbed('<h1>Embed unavailable</h1>', '/deerassociation/'), /did not return/);
+  assert.throws(() => parseProfileEmbed(html({ ...context, graphql_media: [] }), '/deerassociation/'), /did not expose/);
 });
 
 test('failed grid thumbnails rebuild from individual posts without losing recovered media', async () => {
@@ -130,6 +174,43 @@ test('failed grid thumbnails rebuild from individual posts without losing recove
     await page.waitForFunction(() => [...document.querySelectorAll('.post-card img')].every(img => img.complete && img.naturalWidth > 0));
     assert.equal(await page.$eval('.post-card img', img => img.src.startsWith('data:image/')), true);
     assert.equal(await page.$$('.media-error').then(items => items.length), 0);
+  } finally {
+    await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('embed profile cards open their returned captions without another Instagram lookup', async () => {
+  const browser = await puppeteer.launch();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const page = await browser.newPage();
+    await page.evaluateOnNewDocument(() => {
+      const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>');
+      globalThis.lookupCount = 0;
+      globalThis.browser = { runtime: {
+        id: 'test-extension',
+        async sendMessage(message) {
+          if (message.target !== '/deerassociation/') {
+            globalThis.lookupCount++;
+            throw new Error('The individual Instagram lookup is blocked.');
+          }
+          return {
+            type: 'profile', source: 'public-embed', username: 'deerassociation',
+            path: message.target, title: '@deerassociation', description: 'National Deer Association',
+            counts: { posts: 2368, followers: 141616 }, pagination: 'limited',
+            items: [{ kind: 'post', path: '/deerassociation/p/Embed/', image, description: 'Returned public caption' }]
+          };
+        }
+      } };
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/?target=%40deerassociation`);
+    await page.waitForSelector('.post-card');
+    assert.match(await page.$eval('.stats', node => node.textContent), /141,616 followers/);
+    await page.click('.post-card');
+    await page.waitForFunction(() => document.querySelector('.detail-description')?.textContent === 'Returned public caption');
+    await page.$eval('.detail-media', img => img.decode());
+    assert.equal(await page.evaluate(() => globalThis.lookupCount), 0);
   } finally {
     await browser.close();
     await new Promise(resolve => server.close(resolve));

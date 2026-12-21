@@ -65,8 +65,46 @@ export function parsePage(html, target) {
   };
 }
 
-async function fetchPublicHtml(target) {
-  let url = new URL(target, origin);
+export function parseProfileEmbed(html, target) {
+  const match = html.match(/"contextJSON":("(?:[^"\\]|\\.)*")/);
+  if (!match) throw new Error('Instagram did not return public profile embed data.');
+  const context = JSON.parse(JSON.parse(match[1]))?.context;
+  const username = target.split('/').filter(Boolean)[0];
+  if (typeof context?.username !== 'string' || context.username.toLowerCase() !== username.toLowerCase() ||
+      !Array.isArray(context.graphql_media)) throw new Error('Instagram returned an unexpected public profile embed.');
+  const items = [];
+  const seen = new Set();
+  for (const entry of context.graphql_media) {
+    const post = entry?.shortcode_media;
+    if (!post || !/^[a-zA-Z0-9_-]{1,50}$/.test(post.shortcode)) continue;
+    const image = mediaUrl(post.display_url);
+    if (!image || seen.has(post.shortcode)) continue;
+    seen.add(post.shortcode);
+    const description = post.edge_media_to_caption?.edges?.[0]?.node?.text;
+    items.push({
+      path: `/${username}/p/${post.shortcode}/`, image,
+      kind: post.is_video ? 'reel' : 'post',
+      username: typeof post.owner?.username === 'string' && /^[a-zA-Z0-9._]{1,30}$/.test(post.owner.username) ? post.owner.username : username,
+      description: typeof description === 'string' ? description : '',
+      label: typeof description === 'string' && description ? description : 'Open post'
+    });
+  }
+  if (!items.length) throw new Error('Instagram did not expose any posts in this public profile embed.');
+  const counts = {};
+  for (const [key, value] of [['posts', context.posts_count], ['followers', context.followers_count]]) {
+    if (Number.isSafeInteger(value) && value >= 0) counts[key] = value;
+  }
+  return {
+    type: 'profile', path: target, username, title: `@${username}`,
+    description: typeof context.full_name === 'string' ? context.full_name : '',
+    image: mediaUrl(context.profile_pic_url), video: '', counts, items,
+    source: 'public-embed', pagination: 'limited',
+    warning: `Showing ${items.length} posts from Instagram's public profile embed. The full feed, bio and following count were not returned.`
+  };
+}
+
+async function fetchPublicHtml(target, embed = false) {
+  let url = new URL(embed ? `${target}embed/` : target, origin);
   for (let count = 0; count < 4; count++) {
     const response = await fetch(url, {
       headers: { 'user-agent': 'Googlebot', accept: 'text/html' },
@@ -97,7 +135,7 @@ async function fetchPublicHtml(target) {
       chunks.push(value);
     }
     const html = Buffer.concat(chunks).toString('utf8');
-    const result = parsePage(html, target);
+    const result = embed ? parseProfileEmbed(html, target) : parsePage(html, target);
     if (!result.title || /^(login|log in|instagram)\s*[•|]/i.test(result.title)) throw new Error('Instagram did not provide a public preview for this page.');
     return result;
   }
@@ -114,6 +152,30 @@ async function fetchPage(target, limit) {
     return { ...plain, source: 'public-html', pagination: profile ? 'more-may-be-available' : 'unavailable' };
   }
   if (!profile) throw plainError;
+  let embedError;
+  if (/^\/[a-zA-Z0-9._]{1,30}\/$/.test(target) &&
+      (!plain || !plain.items.some(item => item.kind !== 'highlight'))) {
+    try {
+      const embedded = await fetchPublicHtml(target, true);
+      const seed = embedded.items.find(item => item.kind === 'post') || embedded.items[0];
+      try {
+        const post = await fetchPublicHtml(seed.path);
+        const items = new Map(embedded.items.map(item => [item.path.match(/\/(?:p|reel|tv)\/([^/]+)/)[1], item]));
+        for (const item of post.items) {
+          if (!item.path.toLowerCase().startsWith(`/${embedded.username.toLowerCase()}/`) || item.kind === 'highlight') continue;
+          const code = item.path.match(/\/(?:p|reel|tv)\/([^/]+)/)?.[1];
+          if (code && !items.has(code)) items.set(code, item);
+        }
+        return {
+          ...embedded, items: [...items.values()],
+          warning: `Showing ${items.size} posts exposed by Instagram's public embed and linked post. The remaining feed, bio and following count were not returned.`
+        };
+      } catch (error) {
+        return { ...embedded, warning: `${embedded.warning} Additional public post links could not be collected: ${error.message}` };
+      }
+    }
+    catch (error) { embedError = error; }
+  }
   try {
     const rendered = await renderPublicPage(target, limit);
     const result = parsePage(rendered.html, target);
@@ -121,7 +183,7 @@ async function fetchPage(target, limit) {
     return { ...result, source: 'public-browser', pagination: rendered.pagination };
   } catch (error) {
     if (plain) return { ...plain, source: 'public-html', pagination: 'limited', warning: `More posts could not be collected: ${error.message}` };
-    throw new Error(`${plainError?.message || 'Public profile unavailable.'} Browser attempt: ${error.message}`);
+    throw new Error(`${plainError?.message || 'Public profile unavailable.'}${embedError ? ` Public embed attempt: ${embedError.message}` : ''} Browser attempt: ${error.message}`);
   }
 }
 

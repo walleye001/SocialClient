@@ -54,12 +54,12 @@ function postCode(path) {
   return path.match(/\/(?:p|reel|tv)\/([^/]+)/)?.[1];
 }
 
-async function fetchPost(path, controller) {
+async function fetchPost(path, controller, refresh = false) {
   const code = postCode(path);
-  if (posts.has(code)) return posts.get(code);
+  if (!refresh && posts.has(code)) return posts.get(code);
   const request = postQueue.then(async () => {
     controller.signal.throwIfAborted();
-    if (posts.has(code)) return posts.get(code);
+    if (!refresh && posts.has(code)) return posts.get(code);
     const data = await fetchData(path, controller);
     if (data.type !== 'post') throw new Error('Instagram did not return this post.');
     posts.set(code, data);
@@ -112,6 +112,10 @@ function remember(data) {
   for (const item of incoming) {
     if (item.kind !== 'highlight') {
       const code = postCode(item.path);
+      if (code && data.source === 'public-embed' && data.type === 'profile' && typeof item.description === 'string' && !posts.has(code)) posts.set(code, {
+        type: 'post', path: item.path, username: item.username || data.username, title: data.title,
+        description: item.description, image: item.image, video: '', items: [], source: data.source
+      });
       const detail = posts.get(code);
       if (code) items.set(code, {
         ...items.get(code), ...item,
@@ -134,7 +138,7 @@ function renderItems(items, emptyMessage) {
     if (item.preview || item.image) {
       const controller = pageRequest;
       button.append(image(item.preview || item.image, item.label || 'Post preview', '', item.kind === 'highlight' ? undefined : async () => {
-        const data = await fetchPost(item.path, controller);
+        const data = await fetchPost(item.path, controller, true);
         if (!controller.signal.aborted && controller === pageRequest && data.username?.toLowerCase() === activeProfile?.username?.toLowerCase()) refreshGrid?.();
         return data.preview || data.image;
       }));
@@ -221,9 +225,12 @@ function renderProfile(data) {
   const info = element('div', 'profile-info');
   info.append(element('h1', '', `@${data.username}`));
   const stats = data.description.match(/^([\d.,KMB]+)\s+Followers,\s*([\d.,KMB]+)\s+Following,\s*([\d.,KMB]+)\s+Posts/i);
-  if (stats) {
+  if (stats || data.counts) {
     const row = element('div', 'stats');
-    for (const [value, label] of [[stats[3], 'posts'], [stats[1], 'followers'], [stats[2], 'following']]) {
+    const values = data.counts
+      ? Object.entries(data.counts).map(([label, value]) => [new Intl.NumberFormat().format(value), label])
+      : [[stats[3], 'posts'], [stats[1], 'followers'], [stats[2], 'following']];
+    for (const [value, label] of values) {
       const stat = element('span');
       stat.append(element('strong', '', value), document.createTextNode(` ${label}`));
       row.append(stat);
