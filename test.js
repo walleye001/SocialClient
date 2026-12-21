@@ -37,6 +37,11 @@ test('only allows the configured Pages origin to read API responses', async () =
     assert.equal(allowed.headers.get('access-control-allow-origin'), 'https://example.github.io');
     assert.equal(denied.headers.get('access-control-allow-origin'), null);
     assert.equal(allowed.status, 400);
+    delete process.env.ALLOWED_ORIGIN;
+    const defaultOrigin = await fetch(url, { headers: { Origin: 'https://walleye001.github.io' } });
+    const otherOrigin = await fetch(url, { headers: { Origin: 'https://other.example' } });
+    assert.equal(defaultOrigin.headers.get('access-control-allow-origin'), 'https://walleye001.github.io');
+    assert.equal(otherOrigin.headers.get('access-control-allow-origin'), null);
   } finally {
     await new Promise(resolve => server.close(resolve));
     if (previous === undefined) delete process.env.ALLOWED_ORIGIN;

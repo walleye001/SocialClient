@@ -133,7 +133,7 @@ export const server = http.createServer(async (req, res) => {
   if (req.method !== 'GET') { res.writeHead(405).end(); return; }
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/api/view') {
-    const allowedOrigin = process.env.ALLOWED_ORIGIN;
+    const allowedOrigin = process.env.ALLOWED_ORIGIN || 'https://walleye001.github.io';
     if (allowedOrigin && req.headers.origin === allowedOrigin) {
       res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
       res.setHeader('Vary', 'Origin');

@@ -14,6 +14,7 @@ Open http://127.0.0.1:3000. Enter an exact username or an Instagram profile, pos
 GitHub Pages hosts only the frontend. The Node backend must be hosted separately on a service that supports long-running Node applications and outbound HTTPS.
 
 1. Deploy this repository to a Node host. Use `npm install` as the install command and `npm start` as the start command. On Render, the server automatically binds to `0.0.0.0` when Render supplies `RENDER=true`; on other hosts set `HOST` to `0.0.0.0`. Set `ALLOWED_ORIGIN` to your Pages origin, for example `https://walleye001.github.io` (no trailing slash or repository path). The host should provide `PORT`. If an existing `HOST` variable is set to localhost, remove it or change it to `0.0.0.0`.
+   If `ALLOWED_ORIGIN` is omitted, the backend allows `https://walleye001.github.io` by default. For another Pages owner or a custom domain, set `ALLOWED_ORIGIN` to that exact origin.
 2. In GitHub repository settings, under **Secrets and variables → Actions → Variables**, create `API_BASE_URL` with the backend's public HTTPS origin, for example `https://your-backend.example.com` (no path or trailing slash). It is public configuration, not a secret.
 3. Under **Settings → Pages**, choose **GitHub Actions** as the source. Push to `main` or run the **Deploy GitHub Pages** workflow manually.
 
