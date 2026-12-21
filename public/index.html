@@ -7,7 +7,7 @@
   <title>Quietly</title>
   <link rel="stylesheet" href="./style.css">
   <script src="./config.js" defer></script>
-  <script src="./app.js" defer></script>
+  <script src="./app.js" type="module"></script>
 </head>
 <body>
   <header><a class="brand" href="./">quietly.</a><button id="new-search" type="button" hidden>New search</button></header>
@@ -16,6 +16,7 @@
       <form id="search-form">
         <label for="query">Public Instagram viewer</label>
         <div class="search-row"><input id="query" type="text" placeholder="@username or Instagram link" autocomplete="off" required><button type="submit">Search</button></div>
+        <p id="search-error" class="error" role="alert" hidden></p>
       </form>
     </section>
     <section id="results" aria-live="polite" hidden>

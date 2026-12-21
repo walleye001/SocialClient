@@ -1,9 +1,12 @@
+import { normalizeTarget } from './target.js';
+
 const form = document.querySelector('#search-form');
 const input = document.querySelector('#query');
 const searchPage = document.querySelector('#search-page');
 const results = document.querySelector('#results');
 const content = document.querySelector('#result-content');
 const newSearch = document.querySelector('#new-search');
+const searchError = document.querySelector('#search-error');
 const dialog = document.querySelector('#post-dialog');
 const postContent = document.querySelector('#post-content');
 const collections = new Map();
@@ -40,6 +43,7 @@ function externalLink(path, label = 'Instagram ↗') {
 }
 
 async function fetchData(target, controller, requestedLimit = 12) {
+  target = normalizeTarget(target);
   const extension = globalThis.browser || globalThis.chrome;
   if (extension?.runtime?.id) {
     const data = await extension.runtime.sendMessage({ type: 'quietly-view', target, limit: requestedLimit });
@@ -251,8 +255,10 @@ async function loadTarget(target) {
   results.hidden = false;
   newSearch.hidden = false;
   content.replaceChildren(element('div', 'message', 'Loading public profile…'));
+  let path;
   try {
-    const data = await fetchData(target, controller, limit);
+    path = normalizeTarget(target);
+    const data = await fetchData(path, controller, limit);
     if (controller.signal.aborted) return;
     content.replaceChildren();
     if (data.type === 'profile') renderProfile(data);
@@ -265,16 +271,30 @@ async function loadTarget(target) {
     }
   } catch (error) {
     if (controller.signal.aborted && error.name === 'AbortError') return;
-    const username = target.replace(/^@|^\/|\/$/g, '');
-    if (/^[a-zA-Z0-9._]{1,30}$/.test(username)) renderCollected(username, error.message);
-    else content.replaceChildren(element('div', 'message error', error.message));
+    const username = path?.match(/^\/([a-zA-Z0-9._]{1,30})\/$/)?.[1];
+    if (username && collections.get(username.toLowerCase())?.size) renderCollected(username, error.message);
+    else {
+      content.replaceChildren(element('div', 'message error', error.message));
+      if (username) {
+        content.append(externalLink(path, 'Open public profile on Instagram ↗'));
+        content.append(renderImport(username));
+      }
+    }
   }
 }
 
 function navigate(target) {
+  let path;
+  try { path = normalizeTarget(target); }
+  catch (error) {
+    searchError.hidden = false;
+    searchError.textContent = error.message;
+    return;
+  }
+  searchError.hidden = true;
   limit = 12;
-  history.pushState({}, '', `${location.pathname}?target=${encodeURIComponent(target)}`);
-  loadTarget(target);
+  history.pushState({}, '', `${location.pathname}?target=${encodeURIComponent(path)}`);
+  loadTarget(path);
 }
 
 function home() {
@@ -285,6 +305,7 @@ function home() {
   searchPage.hidden = false;
   results.hidden = true;
   newSearch.hidden = true;
+  searchError.hidden = true;
   content.replaceChildren();
   input.focus();
 }

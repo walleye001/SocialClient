@@ -1,13 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import puppeteer from 'puppeteer';
 import { normalizeTarget, parsePage, server } from './server.js';
+import { collectPublicPage } from './extension/collect.js';
 
 test('normalizes supported usernames and Instagram links', () => {
   assert.equal(normalizeTarget('@nasa'), '/nasa/');
   assert.equal(normalizeTarget('https://instagram.com/nasa/p/Ab_12/?x=1'), '/nasa/p/Ab_12/');
   assert.equal(normalizeTarget('/stories/highlights/123/'), '/stories/highlights/123/');
+  assert.equal(normalizeTarget(' www.instagram.com/deerassociation/?igsh=test '), '/deerassociation/');
+  assert.equal(normalizeTarget('instagram.com/p/Ab_12/?igsh=test'), '/p/Ab_12/');
 });
 
 test('the extension collects more than 24 posts using public load-more actions', async () => {
@@ -31,13 +33,45 @@ test('the extension collects more than 24 posts using public load-more actions',
       };
       append();
       document.querySelector('button').addEventListener('click', append);
-      globalThis.quietlyRequest = { path: '/nasa/', limit: 36 };
     });
-    const data = await page.evaluate(await readFile(new URL('./extension/collect.js', import.meta.url), 'utf8'));
+    const data = await page.evaluate(collectPublicPage, { path: '/nasa/', limit: 36 });
     assert.equal(data.items.length, 36);
     assert.equal(new Set(data.items.map(item => item.path)).size, 36);
     assert.equal(data.username, 'nasa');
   } finally { await browser.close(); }
+});
+
+test('HTTP lookups handle usernames, profile tags and URLs end to end', async t => {
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (input, options) => {
+    const url = new URL(input);
+    if (url.hostname !== 'www.instagram.com') return originalFetch(input, options);
+    const post = url.pathname.includes('/p/');
+    const links = Array.from({ length: 12 }, (_, i) => `<a href="/nasa/p/Test${i}/"><img src="https://scontent.cdninstagram.com/${i}.jpg"></a>`).join('');
+    return Promise.resolve(new Response(`<meta property="og:title" content="NASA (@nasa)">
+      <meta property="og:url" content="https://www.instagram.com${post ? '/nasa/p/Test0/' : '/nasa/'}">
+      <meta property="og:image" content="https://scontent.cdninstagram.com/main.jpg">${post ? '' : links}`));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    for (const input of ['nasa', '@nasa', 'https://www.instagram.com/nasa/?igsh=test', 'instagram.com/nasa/']) {
+      const response = await originalFetch(`${base}/api/view?target=${encodeURIComponent(input)}`);
+      const data = await response.json();
+      assert.equal(response.status, 200, `${input}: ${JSON.stringify(data)}`);
+      assert.equal(data.path, '/nasa/');
+      assert.equal(data.username, 'nasa');
+      assert.equal(data.items.length, 12);
+    }
+    const response = await originalFetch(`${base}/api/view?target=${encodeURIComponent('www.instagram.com/p/Test0/?igsh=test')}`);
+    const data = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(data));
+    assert.equal(data.type, 'post');
+    assert.equal(data.path, '/p/Test0/');
+    assert.equal(data.username, 'nasa');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test('rejects external, misleading and unsupported targets', () => {

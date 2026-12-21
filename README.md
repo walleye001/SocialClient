@@ -45,4 +45,6 @@ There are no app accounts, analytics, or saved viewing history. Instagram receiv
 
 Only public content returned by the source is displayed. Neither mode guarantees a complete feed, active stories, tagged posts, full Instagram search, or playback of every video/carousel. Search accepts usernames and direct links; it is not Instagram's keyword-search API.
 
+Inputs such as `deerassociation`, `@deerassociation`, `https://www.instagram.com/deerassociation/`, and `instagram.com/deerassociation/` all resolve to the same profile. Post and reel URLs also accept an omitted `https://` prefix. Tracking parameters are removed. A failed profile lookup displays its error, not an empty pretend profile or a requirement to supply a post link.
+
 Run `npm test` and `npm run lint:extension` for validation.

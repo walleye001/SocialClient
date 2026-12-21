@@ -1,6 +1,6 @@
-(async () => {
+export async function collectPublicPage(request) {
   try {
-    const { path, limit } = globalThis.quietlyRequest;
+    const { path, limit } = request;
     const meta = name => document.querySelector(`meta[property="${name}"]`)?.content || '';
     const media = value => {
       try {
@@ -64,4 +64,4 @@
   } catch (error) {
     return { error: error.message };
   }
-})();
+}

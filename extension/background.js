@@ -1,4 +1,5 @@
 import { normalizeTarget } from '../public/target.js';
+import { collectPublicPage } from './collect.js';
 
 const api = globalThis.browser || globalThis.chrome;
 let busy = false;
@@ -44,8 +45,7 @@ async function view(message) {
     const url = new URL(loaded.url);
     if (url.protocol !== 'https:' || !['instagram.com', 'www.instagram.com'].includes(url.hostname)) throw new Error('Instagram redirected outside the supported site.');
     if (url.pathname.startsWith('/accounts/')) throw new Error('Instagram requires sign-in for this page.');
-    await api.scripting.executeScript({ target: { tabId }, func: (path, count) => { globalThis.quietlyRequest = { path, limit: count }; }, args: [target, limit] });
-    const [result] = await api.scripting.executeScript({ target: { tabId }, files: ['extension/collect.js'] });
+    const [result] = await api.scripting.executeScript({ target: { tabId }, func: collectPublicPage, args: [{ path: target, limit }] });
     if (!result?.result) throw new Error('No public content was collected.');
     if (result.result.error) throw new Error(result.result.error);
     return result.result;

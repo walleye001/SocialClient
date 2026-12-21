@@ -1,9 +1,10 @@
 const origin = 'https://www.instagram.com';
-const reserved = new Set(['accounts', 'about', 'api', 'explore', 'reels', 'stories', 'p', 'reel', 'tv', 'direct', 'developer', 'legal', 'web']);
+const reserved = new Set(['accounts', 'about', 'api', 'explore', 'reels', 'stories', 'p', 'reel', 'tv', 'share', 'direct', 'developer', 'legal', 'web']);
 
 export function normalizeTarget(input) {
   let value = String(input || '').trim();
   if (!value || value.length > 500) throw new Error('Enter an Instagram username or link.');
+  if (/^(?:www\.)?instagram\.com(?:\/|$)/i.test(value)) value = `https://${value}`;
   if (/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$|[?#])/i.test(value)) throw new Error('Enter a valid Instagram username or link.');
   if (/^@?[a-zA-Z0-9._]{1,30}$/.test(value)) value = `/${value.replace(/^@/, '')}/`;
   let url;

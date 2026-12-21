@@ -82,26 +82,6 @@ async function fetchPublicHtml(target) {
       continue;
     }
 
-    async function fetchPage(target, limit) {
-      let plain;
-      let plainError;
-      try { plain = await fetchPublicHtml(target); }
-      catch (error) { plainError = error; }
-      const profile = !/(?:^|\/)(p|reel|tv|stories)\//.test(target);
-      if (plain && (!profile || plain.items.filter(item => item.kind !== 'highlight').length >= limit)) {
-        return { ...plain, source: 'public-html', pagination: profile ? 'more-may-be-available' : 'unavailable' };
-      }
-      if (!profile) throw plainError;
-      try {
-        const rendered = await renderPublicPage(target, limit);
-        const result = parsePage(rendered.html, target);
-        if (!result.title || /^(login|log in|instagram)\s*[•|]/i.test(result.title)) throw new Error('Instagram did not expose a public profile.');
-        return { ...result, source: 'public-browser', pagination: rendered.pagination };
-      } catch (error) {
-        if (plain) return { ...plain, source: 'public-html', pagination: 'limited', warning: `More posts could not be collected: ${error.message}` };
-        throw new Error(`${plainError?.message || 'Public profile unavailable.'} Browser attempt: ${error.message}`);
-      }
-    }
     if (response.status === 404) throw new Error('This Instagram page was not found or is unavailable.');
     if (!response.ok) throw new Error(`Instagram returned HTTP ${response.status}. Please try again later.`);
     const length = Number(response.headers.get('content-length'));
@@ -124,10 +104,32 @@ async function fetchPublicHtml(target) {
   throw new Error('Instagram redirected too many times.');
 }
 
+async function fetchPage(target, limit) {
+  let plain;
+  let plainError;
+  try { plain = await fetchPublicHtml(target); }
+  catch (error) { plainError = error; }
+  const profile = !/(?:^|\/)(p|reel|tv|stories)\//.test(target);
+  if (plain && (!profile || plain.items.filter(item => item.kind !== 'highlight').length >= limit)) {
+    return { ...plain, source: 'public-html', pagination: profile ? 'more-may-be-available' : 'unavailable' };
+  }
+  if (!profile) throw plainError;
+  try {
+    const rendered = await renderPublicPage(target, limit);
+    const result = parsePage(rendered.html, target);
+    if (!result.title || /^(login|log in|instagram)\s*[•|]/i.test(result.title)) throw new Error('Instagram did not expose a public profile.');
+    return { ...result, source: 'public-browser', pagination: rendered.pagination };
+  } catch (error) {
+    if (plain) return { ...plain, source: 'public-html', pagination: 'limited', warning: `More posts could not be collected: ${error.message}` };
+    throw new Error(`${plainError?.message || 'Public profile unavailable.'} Browser attempt: ${error.message}`);
+  }
+}
+
 const files = {
   '/': ['public/index.html', 'text/html; charset=utf-8'],
   '/app.js': ['public/app.js', 'text/javascript; charset=utf-8'],
   '/config.js': ['public/config.js', 'text/javascript; charset=utf-8'],
+  '/target.js': ['public/target.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['public/style.css', 'text/css; charset=utf-8']
 };
 
