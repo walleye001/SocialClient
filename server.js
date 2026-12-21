@@ -420,6 +420,11 @@ export const server = http.createServer(async (req, res) => {
   res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://*.cdninstagram.com https://*.fbcdn.net; media-src https://*.cdninstagram.com https://*.fbcdn.net; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
   if (req.method !== 'GET') { res.writeHead(405).end(); return; }
   const url = new URL(req.url, 'http://localhost');
+  if (url.pathname === '/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+      .end(JSON.stringify({ status: 'ok', revision: process.env.RENDER_GIT_COMMIT }));
+    return;
+  }
   if (url.pathname === '/api/view') {
     const allowedOrigin = process.env.ALLOWED_ORIGIN || 'https://walleye001.github.io';
     if (allowedOrigin && req.headers.origin === allowedOrigin) {

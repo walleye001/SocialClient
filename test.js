@@ -12,6 +12,19 @@ test('normalizes supported usernames and Instagram links', () => {
   assert.equal(normalizeTarget('instagram.com/p/Ab_12/?igsh=test'), '/p/Ab_12/');
 });
 
+test('deployment health responds within five seconds without contacting Instagram', async t => {
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', () => { throw new Error('Health checks must not contact an upstream service.'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const started = performance.now();
+    const response = await originalFetch(`http://127.0.0.1:${server.address().port}/health`);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).status, 'ok');
+    assert.ok(performance.now() - started < 5000);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
 test('the extension collects more than 24 posts using public load-more actions', async () => {
   const browser = await puppeteer.launch();
   try {
