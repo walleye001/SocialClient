@@ -4,12 +4,16 @@ import { parseDocument } from 'htmlparser2';
 import { findAll, getAttributeValue, textContent } from 'domutils';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { renderPublicPage } from './browser.js';
 import { normalizeTarget } from './public/target.js';
 export { normalizeTarget } from './public/target.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const origin = 'https://www.instagram.com';
+const bootstraps = new WeakMap();
+const feedPages = new Map();
+const timelineQuery = 'PolarisLoggedOutDesktopWWWProfilePostsTabContentQuery_connection';
 
 function mediaUrl(value) {
   try {
@@ -17,6 +21,44 @@ function mediaUrl(value) {
     if (url.protocol === 'https:' && (url.hostname.endsWith('.cdninstagram.com') || url.hostname.endsWith('.fbcdn.net'))) return url.href;
   } catch { /* Missing or invalid media URLs are not displayed. */ }
   return '';
+}
+
+function visitPublicData(html, visit) {
+  const document = parseDocument(html);
+  const walk = (value, depth = 0) => {
+    if (!value || typeof value !== 'object' || depth > 40) return;
+    visit(value);
+    for (const child of Object.values(value)) walk(child, depth + 1);
+  };
+  for (const script of findAll(node => node.type === 'script' && getAttributeValue(node, 'type') === 'application/json', document.children)) {
+    let data;
+    try { data = JSON.parse(textContent(script)); }
+    catch (error) { if (error instanceof SyntaxError) continue; throw error; }
+    walk(data);
+  }
+}
+
+function profileMetadata(user) {
+  const counts = {};
+  for (const [key, value] of [['posts', user.all_media_count ?? user.media_count], ['followers', user.follower_count], ['following', user.following_count]]) {
+    if (Number.isSafeInteger(value) && value >= 0) counts[key] = value;
+  }
+  const links = [];
+  const seen = new Set();
+  const candidates = Array.isArray(user.bio_links) ? [...user.bio_links] : [];
+  if (user.external_url) candidates.push({ url: user.external_url });
+  for (const candidate of candidates) {
+    let url;
+    try { url = new URL(candidate?.url); } catch { continue; }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hostname === 'l.instagram.com' || seen.has(url.href)) continue;
+    seen.add(url.href);
+    links.push({ url: url.href, title: typeof candidate.title === 'string' && candidate.title ? candidate.title : url.hostname });
+  }
+  return {
+    ...(typeof user.biography === 'string' ? { bio: user.biography } : {}),
+    ...(typeof user.full_name === 'string' ? { displayName: user.full_name } : {}),
+    ...(Object.keys(counts).length ? { counts } : {}), links
+  };
 }
 
 export function parsePage(html, target) {
@@ -56,13 +98,32 @@ export function parsePage(html, target) {
     seen.add(dest);
     items.push({ path: dest, kind, image, label: getAttributeValue(el, 'aria-label') || getAttributeValue(img, 'alt') || kind });
   }
-  return {
+  const result = {
     type, path: target, username: type === 'profile' ? parts[0] : postOwner,
     title: meta('og:title') || (tags('title')[0] ? textContent(tags('title')[0]) : ''),
     description, image: mediaUrl(meta('og:image')),
     video: mediaUrl(meta('og:video') || meta('og:video:url') || meta('og:video:secure_url') || attr(tags('video')[0], 'src')),
     items
   };
+  const code = target.match(/\/(?:p|reel|tv)\/([^/]+)/)?.[1];
+  visitPublicData(html, value => {
+    if (!isPost && typeof value.username === 'string' && value.username.toLowerCase() === parts[0]?.toLowerCase() && typeof value.biography === 'string') {
+      Object.assign(result, profileMetadata(value));
+    }
+    const media = value.xig_polaris_media;
+    if (isPost && media?.code === code && media.if_not_gated_logged_out) {
+      const publicMedia = media.if_not_gated_logged_out;
+      if (publicMedia.code !== code) return;
+      const videos = Array.isArray(publicMedia.video_versions) ? publicMedia.video_versions : [];
+      const images = Array.isArray(publicMedia.image_versions2?.candidates) ? publicMedia.image_versions2.candidates : [];
+      result.video = videos.map(video => mediaUrl(video?.url)).find(Boolean) || result.video;
+      result.image = mediaUrl(publicMedia.display_uri) || images.map(image => mediaUrl(image?.url)).find(Boolean) || result.image;
+      if (typeof publicMedia.caption?.text === 'string') result.description = publicMedia.caption.text;
+      if (typeof publicMedia.user?.username === 'string') result.username = publicMedia.user.username;
+      if (publicMedia.media_type === 2) result.mediaType = 'video';
+    }
+  });
+  return result;
 }
 
 export function parseProfileEmbed(html, target) {
@@ -103,6 +164,144 @@ export function parseProfileEmbed(html, target) {
   };
 }
 
+export function parsePublicTimeline(html, username) {
+  const candidates = [];
+  const ids = new Set();
+  let pk;
+  visitPublicData(html, value => {
+    if (typeof value.username === 'string' && value.username.toLowerCase() === username.toLowerCase()) {
+      if (value.is_private === true) throw new Error('Instagram marks this profile as private.');
+      if (typeof value.id === 'string' && /^[a-zA-Z0-9:_=-]{1,128}$/.test(value.id)) ids.add(value.id);
+      if (typeof value.pk === 'string' && /^[0-9]{1,30}$/.test(value.pk)) pk = value.pk;
+    }
+    if (value.polaris_ordered_timeline_connection && typeof value.id === 'string') candidates.push(value);
+  });
+  const profile = candidates.find(candidate => ids.has(candidate.id));
+  const id = profile?.id || ids.values().next().value;
+  if (!id) return undefined;
+  const timeline = profile?.polaris_ordered_timeline_connection;
+  return {
+    id, pk,
+    ...(Array.isArray(timeline?.edges) && typeof timeline.page_info?.has_next_page === 'boolean'
+      ? parseTimelinePage(timeline, username) : { items: [], after: undefined })
+  };
+}
+
+function parseTimelinePage(timeline, username) {
+  if (!Array.isArray(timeline?.edges) || typeof timeline.page_info?.has_next_page !== 'boolean') {
+    throw new Error('Instagram returned an incomplete public timeline.');
+  }
+  const items = [];
+  const seen = new Set();
+  for (const edge of timeline.edges) {
+    const node = edge?.node;
+    if (typeof node?.code !== 'string' || !/^[a-zA-Z0-9_-]{1,50}$/.test(node.code) || seen.has(node.code)) continue;
+    const candidates = Array.isArray(node.image_versions2?.candidates) ? node.image_versions2.candidates : [];
+    const image = mediaUrl(node.display_uri || node.display_url) ||
+      candidates.map(candidate => mediaUrl(candidate?.url)).find(Boolean);
+    if (!image) continue;
+    seen.add(node.code);
+    const description = typeof node.caption?.text === 'string' ? node.caption.text : '';
+    items.push({
+      path: `/${username}/p/${node.code}/`, image, description,
+      kind: node.media_type === 2 || node.__typename === 'XIGPolarisVideoMedia' ? 'reel' : 'post',
+      username: typeof node.user?.username === 'string' ? node.user.username : username,
+      label: description || node.accessibility_caption || 'Open post'
+    });
+  }
+  const after = timeline.page_info.end_cursor;
+  if (timeline.page_info.has_next_page &&
+      (typeof after !== 'string' || !after.length || after.length > 2048 || /[\0\r\n]/.test(after))) {
+    throw new Error('Instagram returned an invalid public timeline cursor.');
+  }
+  if (timeline.page_info.has_next_page && !items.length) throw new Error('Instagram did not return posts for the next public page.');
+  return { items, after: timeline.page_info.has_next_page ? after : undefined };
+}
+
+async function readPublicBody(response) {
+  if (Number(response.headers.get('content-length')) > 5_000_000) throw new Error('Instagram returned an unexpectedly large response.');
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > 5_000_000) { await reader.cancel(); throw new Error('Instagram returned an unexpectedly large response.'); }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function saveFeedPage(profile, bootstrap, after) {
+  const now = Date.now();
+  for (const [key, page] of feedPages) if (page.expires <= now) feedPages.delete(key);
+  if (feedPages.size >= 100) feedPages.delete(feedPages.keys().next().value);
+  const token = randomUUID();
+  feedPages.set(token, { profile, bootstrap, after, expires: now + 10 * 60 * 1000 });
+  return token;
+}
+
+async function fetchPublicQuery(profile, bootstrap, docId, name, variables) {
+  if (!bootstrap?.id || !bootstrap.lsd) throw new Error('Instagram did not provide an anonymous timeline bootstrap.');
+  const headers = {
+    'user-agent': 'Googlebot', accept: 'application/json',
+    'content-type': 'application/x-www-form-urlencoded',
+    origin, referer: `${origin}/${profile.username}/`,
+    'x-ig-app-id': '936619743392459', 'x-fb-friendly-name': name, 'x-fb-lsd': bootstrap.lsd
+  };
+  if (bootstrap.csrf) {
+    headers['x-csrftoken'] = bootstrap.csrf;
+    headers.cookie = `csrftoken=${bootstrap.csrf}`;
+  }
+  const response = await fetch(`${origin}/api/graphql`, {
+    method: 'POST', headers, redirect: 'error', signal: AbortSignal.timeout(20000),
+    body: new URLSearchParams({
+      av: '0', doc_id: docId, fb_api_caller_class: 'RelayModern',
+      fb_api_req_friendly_name: name, lsd: bootstrap.lsd, server_timestamps: 'true',
+      variables: JSON.stringify(variables)
+    })
+  });
+  if (!response.ok) throw new Error(`Instagram public query returned HTTP ${response.status}.`);
+  const text = await readPublicBody(response);
+  const data = JSON.parse(text.trim().replace(/^for \(;;\);/, ''));
+  if (data.require_login || data.errors?.length || data.error) {
+    throw new Error(`Instagram rejected the public query: ${data.errors?.[0]?.message || data.error || 'sign-in required'}`);
+  }
+  return data.data;
+}
+
+async function fetchProfileMetadata(profile, bootstrap) {
+  if (!bootstrap.pk) throw new Error('Instagram did not expose the public profile lookup ID.');
+  const data = await fetchPublicQuery(profile, bootstrap, '28036671149327607', 'PolarisProfilePageContentQuery', {
+    enable_integrity_filters: true, id: bootstrap.pk, render_surface: 'PROFILE',
+    __relay_internal__pv__PolarisCannesGuardianExperienceEnabledrelayprovider: true,
+    __relay_internal__pv__PolarisCASB976ProfileEnabledrelayprovider: false,
+    __relay_internal__pv__PolarisWebSchoolsEnabledrelayprovider: false,
+    __relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider: false,
+    __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: false
+  });
+  const user = data?.user;
+  if (typeof user?.username !== 'string' || user.username.toLowerCase() !== profile.username.toLowerCase() || user.is_private === true) {
+    throw new Error('Instagram did not return the requested public profile metadata.');
+  }
+  return profileMetadata(user);
+}
+
+async function fetchTimeline(profile, bootstrap, after = null) {
+  const data = await fetchPublicQuery(profile, bootstrap, '28904005159232689', timelineQuery, {
+    id: bootstrap.id, after, before: null, first: 12, last: null,
+    __relay_internal__pv__PolarisSEOIsCrawlerrelayprovider: false
+  });
+  const page = parseTimelinePage(data?.node?.polaris_ordered_timeline_connection, profile.username);
+  if (page.after === after) throw new Error('Instagram did not advance the public timeline cursor.');
+  return {
+    ...profile, items: page.items, source: 'public-timeline',
+    pagination: page.after ? 'more-may-be-available' : 'limited',
+    warning: profile.metadataWarning, nextCursor: page.after ? saveFeedPage(profile, bootstrap, page.after) : undefined
+  };
+}
+
 async function fetchPublicHtml(target, embed = false) {
   let url = new URL(embed ? `${target}embed/` : target, origin);
   for (let count = 0; count < 4; count++) {
@@ -122,44 +321,63 @@ async function fetchPublicHtml(target, embed = false) {
 
     if (response.status === 404) throw new Error('This Instagram page was not found or is unavailable.');
     if (!response.ok) throw new Error(`Instagram returned HTTP ${response.status}. Please try again later.`);
-    const length = Number(response.headers.get('content-length'));
-    if (length > 5_000_000) throw new Error('Instagram returned an unexpectedly large page.');
-    const reader = response.body.getReader();
-    const chunks = [];
-    let size = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > 5_000_000) { await reader.cancel(); throw new Error('Instagram returned an unexpectedly large page.'); }
-      chunks.push(value);
-    }
-    const html = Buffer.concat(chunks).toString('utf8');
+    const html = await readPublicBody(response);
     const result = embed ? parseProfileEmbed(html, target) : parsePage(html, target);
     if (!result.title || /^(login|log in|instagram)\s*[•|]/i.test(result.title)) throw new Error('Instagram did not provide a public preview for this page.');
+    if (!embed && result.username) {
+      const timeline = parsePublicTimeline(html, result.username);
+      if (timeline) {
+        const lsd = html.match(/"LSD"\s*,\s*\[\s*\]\s*,\s*\{[^{}]*"token"\s*:\s*"([a-zA-Z0-9_-]{1,512})"/)?.[1];
+        const csrf = response.headers.getSetCookie().find(cookie => cookie.startsWith('csrftoken='))?.split(';')[0].slice(10);
+        bootstraps.set(result, { ...timeline, lsd, csrf: /^[a-zA-Z0-9_-]{1,512}$/.test(csrf || '') ? csrf : undefined });
+      }
+    }
     return result;
   }
   throw new Error('Instagram redirected too many times.');
 }
 
-async function fetchPage(target, limit) {
+async function fetchPage(target, limit, cursor) {
+  if (cursor) {
+    const page = feedPages.get(cursor);
+    if (!page || page.expires <= Date.now()) throw new Error('This feed session expired. Reload the profile to continue.');
+    if (page.profile.path !== target) throw new Error('The feed cursor does not match this profile.');
+    return fetchTimeline(page.profile, page.bootstrap, page.after);
+  }
   let plain;
   let plainError;
   try { plain = await fetchPublicHtml(target); }
   catch (error) { plainError = error; }
   const profile = !/(?:^|\/)(p|reel|tv|stories)\//.test(target);
+  const bootstrap = plain && bootstraps.get(plain);
+  if (profile && bootstrap?.lsd && bootstrap.items.length) {
+    return {
+      ...plain, items: bootstrap.items, source: 'public-timeline',
+      pagination: bootstrap.after ? 'more-may-be-available' : 'limited',
+      nextCursor: bootstrap.after ? saveFeedPage(plain, bootstrap, bootstrap.after) : undefined
+    };
+  }
   if (plain && (!profile || plain.items.filter(item => item.kind !== 'highlight').length >= limit)) {
     return { ...plain, source: 'public-html', pagination: profile ? 'more-may-be-available' : 'unavailable' };
   }
   if (!profile) throw plainError;
+  if (target.endsWith('/tagged/') && plainError) throw plainError;
   let embedError;
   if (/^\/[a-zA-Z0-9._]{1,30}\/$/.test(target) &&
       (!plain || !plain.items.some(item => item.kind !== 'highlight'))) {
     try {
       const embedded = await fetchPublicHtml(target, true);
       const seed = embedded.items.find(item => item.kind === 'post') || embedded.items[0];
+      let paginationError;
       try {
         const post = await fetchPublicHtml(seed.path);
+        const bootstrap = bootstraps.get(post);
+        if (bootstrap?.lsd && post.username.toLowerCase() === embedded.username.toLowerCase()) {
+          try { Object.assign(embedded, await fetchProfileMetadata(embedded, bootstrap)); }
+          catch (error) { embedded.metadataWarning = `Profile metadata could not be loaded: ${error.message}`; }
+          try { return await fetchTimeline(embedded, bootstrap); }
+          catch (error) { paginationError = error; }
+        }
         const items = new Map(embedded.items.map(item => [item.path.match(/\/(?:p|reel|tv)\/([^/]+)/)[1], item]));
         for (const item of post.items) {
           if (!item.path.toLowerCase().startsWith(`/${embedded.username.toLowerCase()}/`) || item.kind === 'highlight') continue;
@@ -168,7 +386,7 @@ async function fetchPage(target, limit) {
         }
         return {
           ...embedded, items: [...items.values()],
-          warning: `Showing ${items.size} posts exposed by Instagram's public embed and linked post. The remaining feed, bio and following count were not returned.`
+          warning: `Showing ${items.size} posts exposed by Instagram's public embed and linked post. The remaining feed was not returned.${paginationError ? ` Public pagination is unavailable: ${paginationError.message}` : ''}${embedded.metadataWarning ? ` ${embedded.metadataWarning}` : ''}`
         };
       } catch (error) {
         return { ...embedded, warning: `${embedded.warning} Additional public post links could not be collected: ${error.message}` };
@@ -212,7 +430,9 @@ export const server = http.createServer(async (req, res) => {
       const target = normalizeTarget(url.searchParams.get('target'));
       const limit = Number(url.searchParams.get('limit') || 12);
       if (!Number.isInteger(limit) || limit < 12 || limit > 60) throw new Error('The post limit must be an integer from 12 to 60.');
-      const result = await fetchPage(target, limit);
+      const cursor = url.searchParams.get('cursor');
+      if (cursor !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(cursor)) throw new Error('The feed cursor is invalid.');
+      const result = await fetchPage(target, limit, cursor);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(result));
     } catch (error) {
       res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: error.message || 'Unable to load Instagram content.' }));

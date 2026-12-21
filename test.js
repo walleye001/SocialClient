@@ -132,6 +132,119 @@ test('public profile embeds reject mismatched owners, absent data and unsafe thu
   assert.throws(() => parseProfileEmbed(html({ ...context, graphql_media: [] }), '/deerassociation/'), /did not expose/);
 });
 
+test('anonymous feed cursors paginate beyond the preview and preserve profile metadata', async t => {
+  const originalFetch = globalThis.fetch;
+  let rejectTimeline = false;
+  let timelineRequests = 0;
+  t.mock.method(globalThis, 'fetch', (input, options) => {
+    const url = new URL(input);
+    if (url.hostname !== 'www.instagram.com') return originalFetch(input, options);
+    if (url.pathname === '/deerassociation/') return Promise.resolve(new Response(null, {
+      status: 302, headers: { location: '/accounts/login/' }
+    }));
+    if (url.pathname === '/deerassociation/embed/') return Promise.resolve(new Response(
+      `<script>{"contextJSON":${JSON.stringify(JSON.stringify({ context: {
+        username: 'deerassociation', full_name: 'National Deer Association',
+        graphql_media: [{ shortcode_media: { shortcode: 'Seed', display_url: 'https://scontent.cdninstagram.com/seed.jpg' } }]
+      } }))}}</script>`
+    ));
+    if (url.pathname === '/deerassociation/p/Seed/') return Promise.resolve(new Response(`
+      <meta property="og:title" content="Public seed"><meta property="og:url" content="https://www.instagram.com/deerassociation/p/Seed/">
+      <script type="application/json">{"require":[["LSD",[],{"token":"fresh-lsd"}]],"data":{"user":{"username":"deerassociation","id":"public-relay-id","pk":"12345"}}}</script>`,
+    { headers: { 'Set-Cookie': 'csrftoken=fresh-csrf; Path=/; Secure' } }));
+    assert.equal(url.pathname, '/api/graphql');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers.cookie, 'csrftoken=fresh-csrf');
+    assert.equal(options.headers['x-fb-lsd'], 'fresh-lsd');
+    assert.equal(options.headers.authorization, undefined);
+    const form = options.body;
+    const variables = JSON.parse(form.get('variables'));
+    if (form.get('doc_id') === '28036671149327607') {
+      assert.equal(variables.id, '12345');
+      return Promise.resolve(Response.json({ data: { user: {
+        username: 'deerassociation', full_name: 'National Deer Association', biography: 'Real public bio',
+        media_count: 2368, follower_count: 141616, following_count: 443,
+        bio_links: [{ url: 'https://deerassociation.com/', title: 'Official website' }]
+      } } }));
+    }
+    timelineRequests++;
+    if (rejectTimeline) return Promise.resolve(Response.json({ require_login: true }));
+    assert.equal(variables.id, 'public-relay-id');
+    const batch = variables.after === null ? 0 : variables.after === 'after12' ? 1 : 2;
+    return Promise.resolve(Response.json({ data: { node: { polaris_ordered_timeline_connection: {
+      edges: Array.from({ length: 12 }, (_, i) => ({ node: {
+        code: `Batch${batch}Post${i}`, display_uri: `https://scontent.cdninstagram.com/${batch}-${i}.jpg`,
+        caption: { text: `Caption ${batch}-${i}` }
+      } })),
+      page_info: { has_next_page: batch < 2, end_cursor: batch === 0 ? 'after12' : 'after24' }
+    } } } }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}/api/view?target=%40deerassociation`;
+    const all = new Set();
+    let cursor;
+    let firstCursor;
+    for (let batch = 0; batch < 3; batch++) {
+      const response = await originalFetch(base + (cursor ? `&cursor=${cursor}` : ''));
+      const data = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(data));
+      assert.equal(data.source, 'public-timeline');
+      assert.equal(data.items.length, 12);
+      assert.equal(data.bio, 'Real public bio');
+      assert.equal(data.links[0].url, 'https://deerassociation.com/');
+      assert.equal(data.counts.following, 443);
+      assert.ok(!JSON.stringify(data).includes('fresh-lsd'));
+      assert.ok(!JSON.stringify(data).includes('fresh-csrf'));
+      for (const item of data.items) all.add(item.path);
+      cursor = data.nextCursor;
+      firstCursor ||= cursor;
+    }
+    assert.equal(all.size, 36);
+    assert.equal(cursor, undefined);
+    assert.equal(timelineRequests, 3);
+    const mismatch = await originalFetch(`http://127.0.0.1:${server.address().port}/api/view?target=nasa&cursor=${firstCursor}`);
+    assert.equal(mismatch.status, 400);
+    assert.equal(timelineRequests, 3);
+    const invalid = await originalFetch(base + '&cursor=invalid');
+    assert.equal(invalid.status, 400);
+    rejectTimeline = true;
+    const rejected = await originalFetch(base + `&cursor=${firstCursor}`);
+    assert.equal(rejected.status, 400);
+    assert.match((await rejected.json()).error, /sign-in required/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('public structured post data supplies playable video without reading gated media', () => {
+  const media = {
+    code: 'Video', media_type: 2, display_uri: 'https://scontent.cdninstagram.com/poster.jpg',
+    video_versions: [{ url: 'https://evil.example/video.mp4' }, { url: 'https://scontent.cdninstagram.com/video.mp4' }],
+    caption: { text: 'Actual video caption' }, user: { username: 'deerassociation' }
+  };
+  const html = value => `<meta property="og:title" content="Video">
+    <script type="application/json">${JSON.stringify({ data: { xig_polaris_media: value } })}</script>`;
+  const data = parsePage(html({ code: 'Video', if_not_gated_logged_out: media }), '/p/Video/');
+  assert.equal(data.video, 'https://scontent.cdninstagram.com/video.mp4');
+  assert.equal(data.mediaType, 'video');
+  assert.equal(data.description, 'Actual video caption');
+  assert.equal(data.username, 'deerassociation');
+  const gated = parsePage(html({ code: 'Video', if_not_gated_logged_out: null, if_gated: media }), '/p/Video/');
+  assert.equal(gated.video, '');
+});
+
+test('profile parsing keeps public bio and direct links but excludes unsafe links', () => {
+  const html = `<meta property="og:title" content="Profile"><script type="application/json">${JSON.stringify({
+    data: { user: { username: 'deerassociation', biography: 'Public conservation bio', full_name: 'National Deer Association',
+      bio_links: [{ url: 'https://deerassociation.com/', title: 'Official website' }, { url: 'javascript:alert(1)' },
+        { url: 'https://l.instagram.com/?u=https://example.com/' }, { url: 'https://user:password@example.com/' }]
+    } }
+  })}</script>`;
+  const data = parsePage(html, '/deerassociation/');
+  assert.equal(data.bio, 'Public conservation bio');
+  assert.equal(data.displayName, 'National Deer Association');
+  assert.deepEqual(data.links, [{ url: 'https://deerassociation.com/', title: 'Official website' }]);
+});
+
 test('failed grid thumbnails rebuild from individual posts without losing recovered media', async () => {
   const browser = await puppeteer.launch();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -211,6 +324,82 @@ test('embed profile cards open their returned captions without another Instagram
     await page.waitForFunction(() => document.querySelector('.detail-description')?.textContent === 'Returned public caption');
     await page.$eval('.detail-media', img => img.decode());
     assert.equal(await page.evaluate(() => globalThis.lookupCount), 0);
+  } finally {
+    await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('web load-more appends beyond 60 posts and reels fetch actual media instead of cached thumbnails', async () => {
+  const browser = await puppeteer.launch();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', request => {
+      if (new URL(request.url()).hostname === 'scontent.cdninstagram.com') request.respond({ status: 404, body: '' });
+      else request.continue();
+    });
+    await page.evaluateOnNewDocument(() => {
+      const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>');
+      const originalFetch = globalThis.fetch.bind(globalThis);
+      globalThis.videoLookups = 0;
+      globalThis.fetch = async (input, options) => {
+        const url = new URL(input, location.href);
+        if (url.pathname !== '/api/view') return originalFetch(input, options);
+        const target = url.searchParams.get('target');
+        if (target === '/deerassociation/tagged/') return Response.json({ error: 'Instagram requires sign-in for tagged posts.' }, { status: 400 });
+        if (target.includes('/p/')) {
+          globalThis.videoLookups++;
+          return Response.json({
+            type: 'post', path: target, username: 'deerassociation', image,
+            mediaType: 'video', video: 'https://scontent.cdninstagram.com/video.mp4',
+            description: 'Actual fetched video caption', items: []
+          });
+        }
+        const batch = Number(url.searchParams.get('cursor') || 0);
+        if (globalThis.failFeedPage) return Response.json({ error: 'Instagram rate limited this page.' }, { status: 400 });
+        return Response.json({
+          type: 'profile', source: 'public-timeline', path: '/deerassociation/', username: 'deerassociation',
+          description: 'National Deer Association', bio: 'Public conservation bio',
+          links: [{ url: 'https://deerassociation.com/', title: 'Official website' }],
+          pagination: batch < 6 ? 'more-may-be-available' : 'limited',
+          nextCursor: batch < 6 ? String(batch + 1) : undefined,
+          items: Array.from({ length: 12 }, (_, i) => ({
+            kind: batch === 0 && i === 0 ? 'reel' : 'post',
+            path: `/deerassociation/p/Post${batch}-${i}/`, image, description: 'Cached thumbnail caption'
+          }))
+        });
+      };
+    });
+    await page.goto(`http://127.0.0.1:${server.address().port}/?target=%40deerassociation`);
+    await page.waitForSelector('.load-more');
+    for (let batch = 1; batch <= 6; batch++) {
+      if (batch === 2) {
+        await page.evaluate(() => { globalThis.failFeedPage = true; });
+        await page.click('.load-more');
+        await page.waitForFunction(() => document.querySelector('#result-content .error')?.textContent.includes('rate limited'));
+        assert.equal(await page.$eval('.profile-bio', node => node.textContent), 'Public conservation bio');
+        assert.equal(await page.$$('.post-card').then(items => items.length), 24);
+        await page.evaluate(() => { globalThis.failFeedPage = false; });
+      }
+      await page.click('.load-more');
+      await page.waitForFunction(count => document.querySelectorAll('.post-card').length === count, {}, (batch + 1) * 12);
+    }
+    assert.equal(await page.$$('.post-card').then(items => items.length), 84);
+    assert.equal(await page.$('.load-more'), null);
+    assert.equal(await page.$eval('.profile-bio', node => node.textContent), 'Public conservation bio');
+    assert.equal(await page.$eval('.profile-links a', node => node.href), 'https://deerassociation.com/');
+    await page.click('.post-card');
+    await page.waitForSelector('.detail video');
+    assert.equal(await page.evaluate(() => globalThis.videoLookups), 1);
+    assert.equal(await page.$eval('.detail-description', node => node.textContent), 'Actual fetched video caption');
+    await page.click('#close-post');
+    await page.locator('.tab:nth-child(3)').click();
+    await page.waitForFunction(() => document.querySelector('#result-content .error')?.textContent.includes('sign-in for tagged'));
+    assert.equal(await page.$eval('.profile-bio', node => node.textContent), 'Public conservation bio');
+    await page.locator('.tab:first-child').click();
+    assert.equal(await page.$$('.post-card').then(items => items.length), 84);
   } finally {
     await browser.close();
     await new Promise(resolve => server.close(resolve));
