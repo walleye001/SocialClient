@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Quietly",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "A minimal viewer for Instagram content visible in your browser.",
   "permissions": ["scripting"],
   "host_permissions": ["https://www.instagram.com/*", "https://instagram.com/*"],

@@ -170,6 +170,7 @@ export function parseProfileEmbed(html, target) {
     items.push({
       path: `/${username}/p/${post.shortcode}/`, image, publishedAt: publicationDate(post.taken_at_timestamp),
       kind: post.__typename === 'GraphSidecar' || post.edge_sidecar_to_children ? 'carousel' : post.is_video ? 'reel' : 'post',
+      isSingleImage: post.__typename === 'GraphImage',
       username: typeof post.owner?.username === 'string' && /^[a-zA-Z0-9._]{1,30}$/.test(post.owner.username) ? post.owner.username : username,
       description: typeof description === 'string' ? description : '',
       label: typeof description === 'string' && description ? description : 'Open post'
@@ -230,6 +231,7 @@ function parseTimelinePage(timeline, username) {
     items.push({
       path: `/${username}/p/${node.code}/`, image, description, publishedAt: publicationDate(node.taken_at ?? node.taken_at_timestamp),
       kind: node.media_type === 8 || node.__typename === 'XIGPolarisCarouselMedia' ? 'carousel' : node.media_type === 2 || node.__typename === 'XIGPolarisVideoMedia' ? 'reel' : 'post',
+      isSingleImage: node.media_type === 1 || node.__typename === 'XIGPolarisImageMedia',
       username: typeof node.user?.username === 'string' ? node.user.username : username,
       label: description || node.accessibility_caption || 'Open post'
     });

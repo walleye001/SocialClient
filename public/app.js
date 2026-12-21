@@ -198,7 +198,7 @@ function remember(data) {
   for (const item of incoming) {
     if (item.kind !== 'highlight') {
       const code = postCode(item.path);
-      if (code && item.kind === 'post' && ['public-embed', 'public-timeline'].includes(data.source) && data.type === 'profile' && typeof item.description === 'string' && !posts.has(code)) posts.set(code, {
+      if (code && item.kind === 'post' && item.isSingleImage === true && ['public-embed', 'public-timeline'].includes(data.source) && data.type === 'profile' && typeof item.description === 'string' && !posts.has(code)) posts.set(code, {
         type: 'post', path: item.path, username: item.username || data.username, title: data.title,
         description: item.description, image: item.image, video: '', publishedAt: item.publishedAt, items: [], source: data.source
       });

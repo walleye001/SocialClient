@@ -168,7 +168,7 @@ test('HTTP lookups handle usernames, profile tags and URLs end to end', async t 
 test('public profile embeds reject mismatched owners, absent data and unsafe thumbnails', () => {
   const html = context => `<script>{"contextJSON":${JSON.stringify(JSON.stringify({ context }))}}</script>`;
   const context = { username: 'deerassociation', graphql_media: [
-    { shortcode_media: { shortcode: 'Safe', display_url: 'https://scontent.cdninstagram.com/safe.jpg', taken_at_timestamp: 1704153600 } },
+    { shortcode_media: { shortcode: 'Safe', __typename: 'GraphImage', display_url: 'https://scontent.cdninstagram.com/safe.jpg', taken_at_timestamp: 1704153600 } },
     { shortcode_media: { shortcode: 'Bad', display_url: 'https://evil.example/image.jpg' } },
     { shortcode_media: { shortcode: '../Bad', display_url: 'https://scontent.cdninstagram.com/image.jpg' } }
   ] };
@@ -176,6 +176,7 @@ test('public profile embeds reject mismatched owners, absent data and unsafe thu
   assert.equal(data.items.length, 1);
   assert.equal(data.items[0].path, '/deerassociation/p/Safe/');
   assert.equal(data.items[0].publishedAt, '2024-01-02T00:00:00.000Z');
+  assert.equal(data.items[0].isSingleImage, true);
   assert.throws(() => parseProfileEmbed(html(context), '/anotheruser/'), /unexpected/);
   assert.throws(() => parseProfileEmbed('<h1>Embed unavailable</h1>', '/deerassociation/'), /did not return/);
   assert.throws(() => parseProfileEmbed(html({ ...context, graphql_media: [] }), '/deerassociation/'), /did not expose/);
@@ -380,7 +381,7 @@ test('embed profile cards open their returned captions without another Instagram
             type: 'profile', source: 'public-embed', username: 'deerassociation',
             path: message.target, title: '@deerassociation', description: 'National Deer Association',
             counts: { posts: 2368, followers: 141616 }, pagination: 'limited',
-            items: [{ kind: 'post', path: '/deerassociation/p/Embed/', image, description: 'Returned public caption' }]
+            items: [{ kind: 'post', isSingleImage: true, path: '/deerassociation/p/Embed/', image, description: 'Returned public caption' }]
           };
         }
       } };
@@ -463,7 +464,7 @@ test('web load-more preserves position beyond 60 posts and all dialog close path
           pagination: batch < 6 ? 'more-may-be-available' : 'limited',
           nextCursor: batch < 6 ? String(batch + 1) : undefined,
           items: Array.from({ length: 12 }, (_, i) => ({
-            kind: batch === 0 && i === 0 ? 'reel' : batch === 0 && i === 1 ? 'carousel' : 'post',
+            kind: 'post',
             path: `/deerassociation/p/Post${batch}-${i}/`, image, description: 'Cached thumbnail caption'
           }))
         });
@@ -505,7 +506,7 @@ test('web load-more preserves position beyond 60 posts and all dialog close path
     assert.equal(await page.evaluate(() => globalThis.videoLookups), 1);
     assert.equal(await page.$eval('.detail-description', node => node.textContent), 'Actual fetched video caption');
     for (const method of ['background', 'close button', 'Escape']) {
-      if (method !== 'background') { await page.click('.post-card'); await page.waitForSelector('.detail video'); }
+      if (method !== 'background') { await page.locator('.post-card:first-child').click(); await page.waitForSelector('.detail video'); }
       await page.$eval('.detail video', async video => { video.muted = true; await video.play(); });
       await page.waitForFunction(() => document.querySelector('.detail video').currentTime > 0.05);
       await page.evaluate(() => { globalThis.closedVideo = document.querySelector('.detail video'); });
@@ -520,7 +521,7 @@ test('web load-more preserves position beyond 60 posts and all dialog close path
       assert.equal(await page.evaluate(() => globalThis.closedVideo.getAttribute('src')), null, `${method} must release the media source.`);
       assert.equal(await page.$('#post-content video'), null);
     }
-    await page.click('.post-card:nth-child(2)');
+    await page.locator('.post-card:nth-child(2)').click();
     await page.waitForSelector('.carousel-controls');
     assert.equal(await page.evaluate(() => globalThis.carouselLookups), 1);
     assert.equal(await page.$eval('.carousel-count', node => node.textContent), '1 / 3');
