@@ -2,6 +2,8 @@
 
 A minimal Instagram and X viewer: username/direct-link search, profiles, and individual post dialogs. The same interface runs as a Firefox/Chromium extension or as a GitHub Pages frontend with a Node backend.
 
+The muted GitHub icon in the header opens this repository in a new tab. Its inline mark is from [Simple Icons](https://github.com/simple-icons/simple-icons) (CC0); it does not load externally hosted icon assets.
+
 ## X
 
 Choose **X** beside the search box and enter `@deerassociation`, or paste an X/Twitter profile or status URL. Direct links automatically select the correct platform. You can also enter `x:deerassociation` to select X explicitly.
