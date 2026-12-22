@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { renderPublicPage } from './browser.js';
-import { normalizeTarget } from './public/target.js';
+import { normalizeTarget, targetPlatform } from './public/target.js';
 export { normalizeTarget } from './public/target.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -444,7 +444,7 @@ export const server = http.createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://*.cdninstagram.com https://*.fbcdn.net; media-src https://*.cdninstagram.com https://*.fbcdn.net; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://*.cdninstagram.com https://*.fbcdn.net https://pbs.twimg.com; media-src https://*.cdninstagram.com https://*.fbcdn.net https://video.twimg.com; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'");
   if (req.method !== 'GET') { res.writeHead(405).end(); return; }
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/health') {
@@ -463,11 +463,12 @@ export const server = http.createServer(async (req, res) => {
       const limit = Number(url.searchParams.get('limit') || 12);
       if (!Number.isInteger(limit) || limit < 12 || limit > 60) throw new Error('The post limit must be an integer from 12 to 60.');
       const cursor = url.searchParams.get('cursor');
+      if (targetPlatform(target) === 'x' && cursor !== null) throw new Error('X does not expose an anonymous cursor through this public source.');
       if (cursor !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(cursor)) throw new Error('The feed cursor is invalid.');
-      const result = await fetchPage(target, limit, cursor);
+      const result = targetPlatform(target) === 'x' ? (await renderPublicPage(target, limit)).data : await fetchPage(target, limit, cursor);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(result));
     } catch (error) {
-      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: error.message || 'Unable to load Instagram content.' }));
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: error.message || 'Unable to load public content.' }));
     }
     return;
   }

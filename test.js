@@ -1,8 +1,182 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer';
+import { readFile } from 'node:fs/promises';
 import { normalizeTarget, parsePage, parseProfileEmbed, server } from './server.js';
 import { collectPublicPage } from './extension/collect.js';
+import { collectPublicXPage } from './extension/collect-x.js';
+import { externalTarget } from './public/target.js';
+
+test('normalizes X handles and direct links without confusing Instagram or permitting external URLs', () => {
+  for (const value of ['@deerassociation', 'x:deerassociation', 'https://twitter.com/deerassociation', 'mobile.x.com/deerassociation']) {
+    assert.equal(normalizeTarget(value, 'x'), 'x:/deerassociation/');
+  }
+  assert.equal(normalizeTarget('https://x.com/deerassociation/status/2062523845471318365/photo/1?ref=test'), 'x:/deerassociation/status/2062523845471318365/');
+  assert.equal(externalTarget('x:/deerassociation/status/2062523845471318365/'), 'https://x.com/deerassociation/status/2062523845471318365/');
+  assert.equal(normalizeTarget('https://instagram.com/nasa/', 'x'), '/nasa/');
+  for (const value of ['https://x.com.evil.example/deerassociation', 'http://x.com/deerassociation', 'https://user@x.com/deerassociation', 'https://x.com:123/deerassociation', 'x:has.dots', 'x:home', 'x:/deerassociation/../../secret', 'https://x.com/deerassociation/status/99999999999999999999']) {
+    assert.throws(() => normalizeTarget(value, 'x'), value);
+  }
+});
+
+test('serialized X collector reads public text, media, dates and metadata without publishing protected media or request tokens', async () => {
+  const browser = await puppeteer.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', request => request.respond(request.url().includes('/graphql/')
+      ? { contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({
+        guest_token: 'must-not-be-published',
+        tweets: [
+          { __typename: 'Tweet', rest_id: '2054659538029072672', core: { user_results: { result: { privacy: { protected: false } } } }, media_entities2: [{
+            media_url_https: 'https://pbs.twimg.com/amplify_video_thumb/2054659405904297984/poster.jpg',
+            video_info: { variants: [
+              { content_type: 'video/mp4', bitrate: 9999999, url: 'https://evil.example/video.mp4' },
+              { content_type: 'video/mp4', bitrate: 2000, url: 'https://video.twimg.com/best.mp4' },
+              { content_type: 'video/mp4', bitrate: 1000, url: 'https://video.twimg.com/low.mp4' }
+            ] }
+          }] },
+          { __typename: 'Tweet', rest_id: '2062523845471318366', core: { user_results: { result: { privacy: { protected: true } } } }, media_entities2: [{ media_url_https: 'https://pbs.twimg.com/private.jpg' }] }
+        ]
+      }) }
+      : request.resourceType() === 'image' || request.resourceType() === 'media'
+        ? { status: 404, body: '' }
+        : { contentType: 'text/html', body: `
+          <meta property="og:url" content="https://x.com/deerassociation"><meta property="og:description" content="Public conservation bio">
+          <meta property="og:image" content="https://pbs.twimg.com/profile_images/avatar.jpg">
+          <h1>National Deer Association</h1><p>22.8K posts · 366 Following · 55.4K Followers</p>
+          <a href="https://deerassociation.com/">deerassociation.com</a>
+          <article><a href="/deerassociation/status/2062523845471318365">Jun 4</a><div dir="auto" class="whitespace-pre-wrap">Public text-only update</div><img src="https://evil.example/image.jpg"></article>
+          <article><a href="/deerassociation/status/2054659538029072672">May 13</a><div data-testid="tweetText">Giving Day video</div><video poster="https://pbs.twimg.com/amplify_video_thumb/2054659405904297984/poster.jpg"></video><img src="https://pbs.twimg.com/amplify_video_thumb/2054659405904297984/poster.jpg"></article>
+          <article><a href="/deerassociation/status/2000717625869971868"><time datetime="2025-12-16T12:00:00Z">Dec 16</time></a><div data-testid="tweetText">Two photos</div><img src="https://pbs.twimg.com/media/one.jpg"><img src="https://pbs.twimg.com/media/two.jpg"></article>
+          <article><a href="/deerassociation/status/2062523845471318366">Jun 4</a><div data-testid="tweetText">Private caption</div></article>` }));
+    await page.goto('https://x.com/deerassociation');
+    await page.addScriptTag({ content: await readFile(new URL('./extension/x-media.js', import.meta.url), 'utf8') });
+    await page.evaluate(() => fetch('https://x.com/graphql/fixture'));
+    await page.waitForFunction(() => document.getElementById('quietly-x-media')?.textContent.includes('best.mp4'));
+    const data = await page.evaluate(collectPublicXPage, { path: 'x:/deerassociation/', limit: 3 });
+    assert.equal(data.items.length, 3);
+    assert.equal(data.bio, 'Public conservation bio');
+    assert.equal(data.countLabels.followers, '55.4K');
+    assert.equal(data.links[0].url, 'https://deerassociation.com/');
+    assert.equal(data.items[0].image, '');
+    assert.equal(data.items[0].description, 'Public text-only update');
+    assert.equal(data.items[0].publishedAt, '2026-06-04T13:16:19.257Z');
+    assert.equal(data.items[1].video, 'https://video.twimg.com/best.mp4');
+    assert.equal(data.items[1].publishedAt, '2026-05-13T20:26:22.251Z');
+    assert.equal(data.items[2].kind, 'carousel');
+    assert.equal(data.items[2].publishedAt, '2025-12-16T12:00:00.000Z');
+    assert.ok(!JSON.stringify(data).includes('Private caption'));
+    const post = await page.evaluate(collectPublicXPage, { path: 'x:/deerassociation/status/2054659538029072672/', limit: 3 });
+    assert.equal(post.media.length, 1);
+    assert.equal(post.mediaType, 'video');
+    assert.equal(post.warning, undefined);
+    const privatePost = await page.evaluate(collectPublicXPage, { path: 'x:/deerassociation/status/2062523845471318366/', limit: 3 });
+    assert.match(privatePost.error, /protected/);
+    assert.ok(!await page.$eval('#quietly-x-media', element => element.textContent.includes('must-not-be-published') || element.textContent.includes('private.jpg')));
+    await page.evaluate(() => document.querySelectorAll('video').forEach(video => video.remove()));
+    const wrongPost = await page.evaluate(collectPublicXPage, { path: 'x:/deerassociation/status/2062523845471318399/', limit: 3 });
+    assert.match(wrongPost.error, /requested public post/);
+  } finally { await browser.close(); }
+});
+
+test('X cursors are rejected before browser collection', async () => {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/view?target=x%3Adeerassociation&cursor=unsupported`);
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /X does not expose an anonymous cursor/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('website and extension show X text and carousels and keep same-name Instagram/X follows separate', async () => {
+  const browser = await puppeteer.launch();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    for (const extension of [false, true]) {
+      const context = await browser.createBrowserContext();
+      const page = await context.newPage();
+      await page.evaluateOnNewDocument(extension => {
+        if (!localStorage.getItem('quietly-following')) localStorage.setItem('quietly-following', '["deerassociation"]');
+        const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>');
+        const lookup = target => {
+          const x = target.startsWith('x:');
+          if (target.includes('/status/')) return {
+            type: 'post', platform: 'x', path: target, username: 'deerassociation',
+            description: target.includes('2062523845471318365') ? 'Full public text-only post' : 'Full public carousel',
+            media: target.includes('2062523845471318365') ? [] : [{ image }, { image: image.replace('green', 'blue') }],
+            mediaType: target.includes('2062523845471318365') ? undefined : 'carousel', items: []
+          };
+          return {
+            type: 'profile', platform: x ? 'x' : undefined, path: target, username: 'deerassociation',
+            description: '', bio: x ? 'Public X bio' : 'Public Instagram bio', countLabels: x ? { followers: '55.4K' } : undefined,
+            pagination: 'limited', warning: x ? 'X may not expose the latest or complete timeline.' : undefined,
+            items: x ? [
+              { platform: 'x', path: 'x:/deerassociation/status/2062523845471318365/', kind: 'post', description: 'Public text-only update', publishedAt: '2026-06-04T13:16:19.257Z' },
+              { platform: 'x', path: 'x:/deerassociation/status/2054659538029072672/', kind: 'carousel', image, description: 'Public carousel preview', publishedAt: '2026-05-13T20:26:22.251Z' }
+            ] : [{ path: '/deerassociation/p/2062523845471318365/', kind: 'post', image, isSingleImage: true, description: 'Instagram post', publishedAt: '2026-06-05T12:00:00Z' }]
+          };
+        };
+        if (extension) globalThis.browser = { runtime: { id: 'x-fixture-extension', sendMessage: message => Promise.resolve(lookup(message.target)) } };
+        else {
+          const originalFetch = globalThis.fetch.bind(globalThis);
+          globalThis.fetch = async (input, options) => {
+            const url = new URL(input, location.href);
+            return url.pathname === '/api/view' ? Response.json(lookup(url.searchParams.get('target'))) : originalFetch(input, options);
+          };
+        }
+      }, extension);
+      await page.goto(`http://127.0.0.1:${server.address().port}/?target=x%3Adeerassociation`);
+      await page.waitForSelector('.post-card');
+      assert.equal(await page.$eval('#platform', node => node.value), 'x');
+      assert.equal(await page.$eval('.profile-bio', node => node.textContent), 'Public X bio');
+      assert.match(await page.$eval('.stats', node => node.textContent), /55.4K/);
+      assert.equal(await page.$$('.tab').then(nodes => nodes.length), 3);
+      assert.equal(await page.$('.post-card:first-child img'), null);
+      assert.equal(await page.$eval('.post-excerpt', node => node.textContent), 'Public text-only update');
+      assert.equal(await page.$eval('.post-grid', node => getComputedStyle(node).gridTemplateColumns.split(' ').length), 1);
+      await page.click('.follow-profile');
+      assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('quietly-following'))), ['deerassociation', 'x:deerassociation']);
+      await page.click('.post-card:first-child');
+      await page.waitForSelector('.detail.text-only');
+      assert.equal(await page.$eval('.detail-description', node => node.textContent), 'Full public text-only post');
+      assert.equal(await page.$('.detail-gallery'), null);
+      assert.equal(await page.$eval('.detail .external-link', node => node.href), 'https://x.com/deerassociation/status/2062523845471318365/');
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('#post-dialog').open);
+      await page.locator('.post-card:nth-child(2)').click();
+      await page.waitForSelector('.carousel-count');
+      assert.equal(await page.$eval('.carousel-count', node => node.textContent), '1 / 2');
+      const firstImage = await page.$eval('.carousel-frame img', node => node.src);
+      await page.click('[aria-label="Next carousel item"]');
+      assert.equal(await page.$eval('.carousel-count', node => node.textContent), '2 / 2');
+      assert.notEqual(await page.$eval('.carousel-frame img', node => node.src), firstImage);
+      await page.click('#close-post');
+      await page.locator('#following-feed').click();
+      await page.waitForFunction(() => document.querySelectorAll('.feed-label time').length === 3);
+      assert.deepEqual(await page.$$eval('.feed-label time', nodes => nodes.map(node => node.dateTime)), ['2026-06-05T12:00:00Z', '2026-06-04T13:16:19.257Z', '2026-05-13T20:26:22.251Z']);
+      assert.equal(await page.$$eval('.feed-label', nodes => nodes.filter(node => node.textContent.includes('· X')).length), 2);
+      await page.reload();
+      await page.waitForSelector('.feed-label');
+      assert.equal(await page.$eval('#following-feed', node => node.textContent), 'Following (2)');
+      await page.click('.followed-profile:first-child button');
+      await page.waitForSelector('.profile-bio');
+      assert.equal(await page.$eval('.profile-bio', node => node.textContent), 'Public Instagram bio');
+      assert.equal(await page.$eval('#platform', node => node.value), 'instagram');
+      assert.equal(await page.$eval('.follow-profile', node => node.textContent), 'Unfollow');
+      await page.click('#new-search');
+      await page.select('#platform', 'x');
+      await page.locator('#query').fill('@deerassociation');
+      await page.click('#search-form button');
+      await page.waitForSelector('.platform-label');
+      assert.equal(await page.$eval('.follow-profile', node => node.textContent), 'Unfollow');
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
 
 test('normalizes supported usernames and Instagram links', () => {
   assert.equal(normalizeTarget('@nasa'), '/nasa/');

@@ -1,7 +1,8 @@
-import { normalizeTarget } from './target.js';
+import { normalizeTarget, targetPlatform, profileKey, externalTarget } from './target.js';
 
 const form = document.querySelector('#search-form');
 const input = document.querySelector('#query');
+const platformInput = document.querySelector('#platform');
 const searchPage = document.querySelector('#search-page');
 const results = document.querySelector('#results');
 const content = document.querySelector('#result-content');
@@ -20,6 +21,15 @@ let postRequest;
 let limit = 12;
 let activeProfile;
 let refreshGrid;
+
+function updatePlatformLabel() {
+  const name = platformInput.value === 'x' ? 'X' : 'Instagram';
+  document.querySelector('#search-label').textContent = `Public ${name} viewer`;
+  input.placeholder = `@username or ${name} link`;
+}
+platformInput.addEventListener('change', updatePlatformLabel);
+
+function collectionKey(data) { return profileKey(data.username, data.platform || targetPlatform(data.path)); }
 
 function showNotice(message) {
   notice.textContent = message;
@@ -41,9 +51,11 @@ function readFollowing() {
   if (saved === null) return new Set();
   try {
     const usernames = JSON.parse(saved);
-    if (!Array.isArray(usernames) || usernames.some(username =>
-      typeof username !== 'string' || !/^[a-zA-Z0-9._]{1,30}$/.test(username) ||
-      normalizeTarget(username) !== `/${username}/`)) throw new Error('Invalid followed profile list.');
+    if (!Array.isArray(usernames) || usernames.some(username => {
+      if (typeof username !== 'string') return true;
+      if (username.startsWith('x:')) return !/^x:[a-zA-Z0-9_]{1,15}$/.test(username) || normalizeTarget(username) !== `x:/${username.slice(2)}/`;
+      return !/^[a-zA-Z0-9._]{1,30}$/.test(username) || normalizeTarget(username) !== `/${username}/`;
+    })) throw new Error('Invalid followed profile list.');
     return new Set(usernames.map(username => username.toLowerCase()));
   } catch (error) {
     showNotice(`Saved followed profiles could not be read: ${error.message}`);
@@ -85,17 +97,18 @@ function changeFollowing(username, follow) {
   return true;
 }
 
-function followButton(username) {
+function followButton(username, platform = 'instagram') {
   const button = element('button', 'follow-profile');
+  const key = profileKey(username, platform);
   const update = () => {
-    const following = followed.has(username.toLowerCase());
+    const following = followed.has(key);
     button.textContent = following ? 'Unfollow' : 'Follow';
-    button.setAttribute('aria-label', `${following ? 'Unfollow' : 'Follow'} @${username}`);
+    button.setAttribute('aria-label', `${following ? 'Unfollow' : 'Follow'} @${username}${platform === 'x' ? ' on X' : ''}`);
     button.setAttribute('aria-pressed', String(following));
   };
   update();
   button.addEventListener('click', () => {
-    if (changeFollowing(username, !followed.has(username.toLowerCase()))) update();
+    if (changeFollowing(key, !followed.has(key))) update();
   });
   return button;
 }
@@ -133,6 +146,7 @@ function image(src, alt, className, recover) {
 }
 
 function postCode(path) {
+  if (targetPlatform(path) === 'x') return path.match(/\/status\/([0-9]+)/)?.[1] ? `x:${path.match(/\/status\/([0-9]+)/)[1]}` : undefined;
   return path.match(/\/(?:p|reel|tv)\/([^/]+)/)?.[1];
 }
 
@@ -147,7 +161,7 @@ async function fetchPost(path, controller, { refresh = false, metadataOnly = fal
     controller.signal.throwIfAborted();
     if (!refresh && posts.has(code) && (!posts.get(code).metadataOnly || metadataOnly)) return posts.get(code);
     const data = await fetchData(path, controller, 12, undefined, { metadataOnly });
-    if (data.type !== 'post') throw new Error('Instagram did not return this post.');
+    if (data.type !== 'post') throw new Error('The source did not return this post.');
     posts.set(code, data);
     remember(data);
     return data;
@@ -156,9 +170,9 @@ async function fetchPost(path, controller, { refresh = false, metadataOnly = fal
   return request;
 }
 
-function externalLink(path, label = 'Instagram ↗') {
-  const link = element('a', 'external-link', label);
-  link.href = `https://www.instagram.com${path}`;
+function externalLink(path, label) {
+  const link = element('a', 'external-link', label || `${targetPlatform(path) === 'x' ? 'X' : 'Instagram'} ↗`);
+  link.href = externalTarget(path);
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   return link;
@@ -187,13 +201,13 @@ async function fetchData(target, controller, requestedLimit = 12, cursor, { meta
 
 function remember(data) {
   if (!data.username) return;
-  const key = data.username.toLowerCase();
+  const key = collectionKey(data);
   const items = collections.get(key) || new Map();
   const related = data.type === 'post'
-    ? data.items.filter(item => item.path.split('/').filter(Boolean)[0]?.toLowerCase() === key)
+    ? data.items.filter(item => targetPlatform(data.path) === 'x' ? item.path.toLowerCase().startsWith(`x:/${data.username.toLowerCase()}/`) : item.path.split('/').filter(Boolean)[0]?.toLowerCase() === key)
     : data.items;
-  const incoming = data.type === 'post' && (data.image || data.video)
-    ? [{ path: data.path, image: data.image, preview: data.preview, ...(data.publishedAt ? { publishedAt: data.publishedAt } : {}), kind: data.mediaType === 'carousel' ? 'carousel' : data.mediaType === 'video' || data.path.includes('/reel/') ? 'reel' : 'post', label: data.description || 'Post' }, ...related]
+  const incoming = data.type === 'post' && (data.image || data.video || data.platform === 'x')
+    ? [{ platform: data.platform, path: data.path, image: data.image, preview: data.preview, description: data.description, ...(data.publishedAt ? { publishedAt: data.publishedAt } : {}), kind: data.mediaType === 'carousel' ? 'carousel' : data.mediaType === 'video' || data.path.includes('/reel/') ? 'reel' : 'post', label: data.description || 'Post' }, ...related]
     : related;
   for (const item of incoming) {
     if (item.kind !== 'highlight') {
@@ -205,7 +219,7 @@ function remember(data) {
       const detail = posts.get(code);
       if (code) items.set(code, {
         ...items.get(code), ...item,
-        ...(detail?.username?.toLowerCase() === key && detail.image
+        ...(detail?.username && collectionKey(detail) === key && detail.image
           ? { image: detail.image, preview: detail.preview, label: detail.description || item.label }
           : {})
       });
@@ -216,7 +230,7 @@ function remember(data) {
 
 function renderItems(items, emptyMessage, showDates = false) {
   if (!items.length) return element('div', 'message', emptyMessage);
-  const grid = element('div', 'post-grid');
+  const grid = element('div', items.every(item => targetPlatform(item.path) === 'x') ? 'post-grid x-feed' : 'post-grid');
   for (const item of items) {
     const button = element('button', 'post-card');
     button.type = 'button';
@@ -232,10 +246,11 @@ function renderItems(items, emptyMessage, showDates = false) {
         return data.preview || data.image;
       }));
     }
-    else button.append(element('span', '', 'No thumbnail available'));
+    else if (targetPlatform(item.path) !== 'x') button.append(element('span', '', 'No thumbnail available'));
+    if (targetPlatform(item.path) === 'x') button.append(element('span', 'post-excerpt', (item.description || item.label || 'X post').slice(0,350)));
     if (item.kind !== 'post') button.append(element('span', 'card-type', item.kind === 'reel' ? '▶' : item.kind === 'carousel' ? 'Photos' : 'Highlight'));
     if (showDates) {
-      const label = element('span', 'feed-label', `@${owner}`);
+      const label = element('span', 'feed-label', `@${owner}${targetPlatform(item.path) === 'x' ? ' · X' : ''}`);
       const time = element('time', '', new Date(item.publishedAt).toLocaleDateString());
       time.dateTime = item.publishedAt;
       label.append(time);
@@ -295,36 +310,38 @@ function renderImport(username) {
   return details;
 }
 
-function renderCollected(username, warning) {
-  activeProfile = { type: 'collected', username, warning };
+function renderCollected(username, warning, platform = 'instagram') {
+  activeProfile = { type: 'collected', username, warning, platform };
   content.replaceChildren();
   content.append(element('h1', '', `@${username}`));
-  content.append(followButton(username));
+  content.append(followButton(username, platform));
   content.append(element('p', 'availability', 'Reconstructed from individual public post previews. Profile metadata and the complete feed have not been loaded.'));
   if (warning) content.append(element('div', 'message error', warning));
   const count = element('p', 'count');
   const list = element('div');
   refreshGrid = () => {
-    const items = [...(collections.get(username.toLowerCase())?.values() || [])];
+    const items = [...(collections.get(profileKey(username, platform))?.values() || [])];
     count.textContent = `${items.length} collected posts`;
     list.replaceChildren(renderItems(items, 'Paste a public post link below to start reconstructing this profile.'));
   };
   content.append(count, list);
   refreshGrid();
-  content.append(renderImport(username));
+  if (platform !== 'x') content.append(renderImport(username));
 }
 
 function renderProfile(data) {
+  const platform = data.platform || targetPlatform(data.path);
   activeProfile = data;
   remember(data);
   const profile = element('div', 'profile');
   if (data.preview || data.image) profile.append(image(data.preview || data.image, `${data.username} profile picture`, 'avatar'));
   const info = element('div', 'profile-info');
   info.append(element('h1', '', `@${data.username}`));
+  if (platform === 'x') info.append(element('span', 'platform-label', 'X'));
   const stats = data.description.match(/^([\d.,KMB]+)\s+Followers,\s*([\d.,KMB]+)\s+Following,\s*([\d.,KMB]+)\s+Posts/i);
-  if (stats || data.counts) {
+  if (stats || data.counts || data.countLabels) {
     const row = element('div', 'stats');
-    const values = stats ? [[stats[3], 'posts'], [stats[1], 'followers'], [stats[2], 'following']] : [];
+    const values = stats ? [[stats[3], 'posts'], [stats[1], 'followers'], [stats[2], 'following']] : Object.entries(data.countLabels || {}).map(([label, value]) => [value, label]);
     for (const [label, value] of Object.entries(data.counts || {})) {
       const existing = values.find(stat => stat[1] === label);
       const formatted = new Intl.NumberFormat().format(value);
@@ -350,7 +367,7 @@ function renderProfile(data) {
   }
   info.append(links);
   const actions = element('div', 'profile-actions');
-  actions.append(followButton(data.username), externalLink(data.path));
+  actions.append(followButton(data.username, platform), externalLink(data.path));
   info.append(actions);
   profile.append(info);
   content.append(profile);
@@ -360,13 +377,13 @@ function renderProfile(data) {
   let selectedKind = 'all';
   refreshGrid = () => {
     if (selectedKind === 'tagged') return;
-    const available = [...(collections.get(data.username.toLowerCase())?.values() || []), ...data.items.filter(item => item.kind === 'highlight')];
-    const items = available.filter(item => selectedKind === 'all' ? item.kind !== 'highlight' : item.kind === selectedKind);
-    list.replaceChildren(renderItems(items, 'Instagram did not return public previews for this tab.'));
-    availability.textContent = `${available.filter(item => item.kind !== 'highlight').length} public previews. ${data.pagination === 'limited' || data.pagination === 'sign-in-required' ? 'Instagram stopped returning additional posts.' : 'This is not necessarily the complete feed.'}`;
+    const available = [...(collections.get(collectionKey(data))?.values() || []), ...data.items.filter(item => item.kind === 'highlight')];
+    const items = available.filter(item => selectedKind === 'all' ? item.kind !== 'highlight' : selectedKind === 'media' ? !!(item.image || item.video) : item.kind === selectedKind);
+    list.replaceChildren(renderItems(items, 'The source did not return public posts for this tab.'));
+    availability.textContent = `${available.filter(item => item.kind !== 'highlight').length} public previews. ${data.pagination === 'limited' || data.pagination === 'sign-in-required' ? 'The source stopped returning additional posts.' : 'This is not necessarily the complete feed.'}`;
   };
   const tabs = element('div', 'tabs');
-  for (const [label, kind] of [['Posts', 'all'], ['Reels', 'reel'], ['Tagged', 'tagged'], ['Highlights', 'highlight']]) {
+  for (const [label, kind] of platform === 'x' ? [['Posts', 'all'], ['Media', 'media'], ['Videos', 'reel']] : [['Posts', 'all'], ['Reels', 'reel'], ['Tagged', 'tagged'], ['Highlights', 'highlight']]) {
     const button = element('button', kind === 'all' ? 'tab active' : 'tab', label);
     button.type = 'button';
     button.addEventListener('click', async () => {
@@ -402,7 +419,7 @@ function renderProfile(data) {
     });
     content.append(more);
   }
-  content.append(renderImport(data.username));
+  if (platform !== 'x') content.append(renderImport(data.username));
 }
 
 async function loadFollowing() {
@@ -422,15 +439,17 @@ async function loadFollowing() {
   refresh.disabled = followed.size > 0;
   refresh.addEventListener('click', loadFollowing);
   heading.append(element('h1', '', 'Following'), refresh);
-  content.append(heading, element('p', 'availability', 'Your list is saved only in this browser. Fetching the latest public batch per profile, newest dated posts first.'));
+  content.append(heading, element('p', 'availability', 'Your list is saved only in this browser. Fetching the available public batch per profile, newest dated posts first.'));
   const profiles = element('div', 'followed-profiles');
-  for (const username of followed) {
+  for (const key of followed) {
+    const platform = targetPlatform(key);
+    const username = platform === 'x' ? key.slice(2) : key;
     const group = element('span', 'followed-profile');
-    const open = element('button', '', `@${username}`);
-    open.addEventListener('click', () => navigate(username));
+    const open = element('button', '', `@${username}${platform === 'x' ? ' · X' : ''}`);
+    open.addEventListener('click', () => navigate(key, platform));
     const remove = element('button', '', 'Unfollow');
-    remove.setAttribute('aria-label', `Unfollow @${username}`);
-    remove.addEventListener('click', () => { if (changeFollowing(username, false)) loadFollowing(); });
+    remove.setAttribute('aria-label', `Unfollow @${username}${platform === 'x' ? ' on X' : ''}`);
+    remove.addEventListener('click', () => { if (changeFollowing(key, false)) loadFollowing(); });
     group.append(open, remove);
     profiles.append(group);
   }
@@ -448,12 +467,14 @@ async function loadFollowing() {
   refreshGrid = () => list.replaceChildren(renderItems(feed.items, 'No dated public posts were returned.', true));
   const items = new Map();
   let loaded = 0;
-  for (const username of [...followed]) {
+  for (const key of [...followed]) {
+    const platform = targetPlatform(key);
+    const username = platform === 'x' ? key.slice(2) : key;
     status.textContent = `Loading @${username} (${++loaded}/${followed.size})...`;
     try {
-      const data = await fetchData(`/${username}/`, controller, 12, undefined, { includeDates: true });
+      const data = await fetchData(normalizeTarget(key), controller, 12, undefined, { includeDates: true });
       if (controller.signal.aborted) return;
-      if (data.type !== 'profile' || data.username?.toLowerCase() !== username) throw new Error('The source did not return the requested profile.');
+      if (data.type !== 'profile' || data.username?.toLowerCase() !== username || (data.platform || targetPlatform(data.path)) !== platform) throw new Error('The source did not return the requested profile.');
       remember(data);
       if (data.warning) warnings.append(element('div', 'message error', `@${username}: ${data.warning}`));
       let undated = 0;
@@ -529,7 +550,7 @@ function renderDetail(data) {
       if (item.image) video.poster = item.image;
       video.addEventListener('error', () => video.insertAdjacentElement('afterend', element('p', 'message error', 'Video playback is unavailable.')), { once: true });
       frame.append(video);
-    } else if (item?.preview || item?.image) frame.append(image(item.preview || item.image, `Instagram post, item ${index + 1} of ${media.length}`, 'detail-media'));
+    } else if (item?.preview || item?.image) frame.append(image(item.preview || item.image, `${data.platform === 'x' ? 'X' : 'Instagram'} post, item ${index + 1} of ${media.length}`, 'detail-media'));
   };
   show();
   gallery.append(frame);
@@ -552,15 +573,16 @@ function renderDetail(data) {
     controls.append(previous, count, next);
     gallery.append(controls);
   }
-  detail.append(gallery);
+  if (media.length) detail.append(gallery);
+  else detail.classList.add('text-only');
   const copy = element('div', 'detail-copy');
   if (data.username) copy.append(element('h1', '', `@${data.username}`));
   copy.append(element('p', 'detail-description', data.description || data.title));
   if (data.warning) copy.append(element('p', 'message error', data.warning));
-  if (data.mediaType === 'carousel' && !data.media?.length) copy.append(element('p', 'availability', 'Instagram did not return the carousel items. Showing its cover only.'));
+  if (data.mediaType === 'carousel' && !data.media?.length) copy.append(element('p', 'availability', 'The source did not return the carousel items. Showing its cover only.'));
   else if (media.length <= 1 && !data.video) copy.append(element('p', 'availability', data.mediaType === 'video'
-    ? 'Instagram did not return a playable video. Showing its thumbnail only.'
-    : 'Public preview only. Additional carousel items may not be provided.'));
+    ? 'The source did not return a playable video. Showing its thumbnail only.'
+    : data.platform === 'x' ? 'Public X post.' : 'Public preview only. Additional carousel items may not be provided.'));
   copy.append(externalLink(data.path, 'Original post ↗'));
   detail.append(copy);
   postContent.replaceChildren(detail);
@@ -602,6 +624,8 @@ async function loadTarget(target, cursor, append = false) {
   let path;
   try {
     path = normalizeTarget(target);
+    platformInput.value = targetPlatform(path);
+    updatePlatformLabel();
     const data = await fetchData(path, controller, limit, cursor);
     if (controller.signal.aborted) return;
     content.replaceChildren();
@@ -609,7 +633,7 @@ async function loadTarget(target, cursor, append = false) {
     else {
       if (data.type === 'post') posts.set(postCode(data.path), data);
       remember(data);
-      if (data.username) renderCollected(data.username);
+      if (data.username) renderCollected(data.username, undefined, data.platform || targetPlatform(data.path));
       else content.append(element('h1', '', 'Public post'));
       renderDetail(data);
       dialog.showModal();
@@ -621,13 +645,14 @@ async function loadTarget(target, cursor, append = false) {
       renderProfile({ ...previousProfile, nextCursor: cursor || previousProfile.nextCursor, warning: error.message });
       return;
     }
-    const username = path?.match(/^\/([a-zA-Z0-9._]{1,30})\/$/)?.[1];
-    if (username && collections.get(username.toLowerCase())?.size) renderCollected(username, error.message);
+    const platform = targetPlatform(path);
+    const username = path?.match(/^(?:x:)?\/([a-zA-Z0-9._]{1,30})\/$/)?.[1];
+    if (username && collections.get(profileKey(username, platform))?.size) renderCollected(username, error.message, platform);
     else {
       content.replaceChildren(element('div', 'message error', error.message));
       if (username) {
-        content.append(externalLink(path, 'Open public profile on Instagram ↗'));
-        content.append(renderImport(username));
+        content.append(externalLink(path, 'Open original public profile ↗'));
+        if (platform !== 'x') content.append(renderImport(username));
       }
     }
   } finally {
@@ -637,9 +662,9 @@ async function loadTarget(target, cursor, append = false) {
   }
 }
 
-function navigate(target) {
+function navigate(target, platform = platformInput.value) {
   let path;
-  try { path = normalizeTarget(target); }
+  try { path = normalizeTarget(target, platform); }
   catch (error) {
     searchError.hidden = false;
     searchError.textContent = error.message;

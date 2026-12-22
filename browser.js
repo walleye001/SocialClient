@@ -1,4 +1,7 @@
 import puppeteer, { TimeoutError } from 'puppeteer';
+import { readFile } from 'node:fs/promises';
+import { collectPublicXPage } from './extension/collect-x.js';
+import { externalTarget, targetPlatform } from './public/target.js';
 
 let busy = false;
 const postSelector = 'a[href*="/p/"], a[href*="/reel/"], a[href*="/tv/"]';
@@ -13,19 +16,31 @@ export async function renderPublicPage(target, limit) {
       args: ['--disable-dev-shm-usage']
     });
     const page = await browser.newPage();
+    const isX = targetPlatform(target) === 'x';
+    if (isX) {
+      await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36');
+      await page.evaluateOnNewDocument(await readFile(new URL('./extension/x-media.js', import.meta.url), 'utf8'));
+    }
     page.setDefaultTimeout(12000);
     await page.setViewport({ width: 1280, height: 900 });
     await page.setRequestInterception(true);
     page.on('request', request => {
       const url = new URL(request.url());
       const allowed = url.protocol === 'https:' && (
-        url.hostname === 'instagram.com' || url.hostname.endsWith('.instagram.com') ||
-        url.hostname.endsWith('.cdninstagram.com') || url.hostname.endsWith('.fbcdn.net')
+        isX ? ['x.com', 'twitter.com', 'twimg.com'].some(host => url.hostname === host || url.hostname.endsWith(`.${host}`)) :
+          url.hostname === 'instagram.com' || url.hostname.endsWith('.instagram.com') ||
+          url.hostname.endsWith('.cdninstagram.com') || url.hostname.endsWith('.fbcdn.net')
       );
       if (!allowed || ['image', 'media', 'font'].includes(request.resourceType())) request.abort();
       else request.continue();
     });
-    const response = await page.goto(`https://www.instagram.com${target}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    const response = await page.goto(externalTarget(target), { waitUntil: 'domcontentloaded', timeout: 30000 });
+    if (isX) {
+      if (!response?.ok()) throw new Error(`X public browser returned HTTP ${response?.status() || 'unknown'}. It may restrict this connection.`);
+      const data = await page.evaluate(collectPublicXPage, { path: target, limit });
+      if (data.error) throw new Error(data.error);
+      return { data };
+    }
     if (new URL(page.url()).pathname.startsWith('/accounts/')) throw new Error('Instagram redirected the profile browser to sign-in.');
     if (!response?.ok()) throw new Error(`Instagram profile browser returned HTTP ${response?.status() || 'unknown'}.`);
     const profile = !/(?:^|\/)(p|reel|tv|stories)\//.test(target);

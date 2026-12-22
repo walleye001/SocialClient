@@ -1,6 +1,21 @@
 # Quietly
 
-A minimal Instagram viewer: search, profile grid, and individual post dialogs. The same interface runs as a Firefox/Chromium extension or as a GitHub Pages frontend with a Node backend.
+A minimal Instagram and X viewer: username/direct-link search, profiles, and individual post dialogs. The same interface runs as a Firefox/Chromium extension or as a GitHub Pages frontend with a Node backend.
+
+## X
+
+Choose **X** beside the search box and enter `@deerassociation`, or paste an X/Twitter profile or status URL. Direct links automatically select the correct platform. You can also enter `x:deerassociation` to select X explicitly.
+
+- Public profile bio, avatar, rounded count labels, and the posts exposed by X's logged-out browser view.
+- Text-only posts, photos, available multi-photo/mixed-media carousels, and native video playback when X supplies a public MP4.
+- **Posts / Media / Videos** filters. Normal public scrolling is attempted; **Load more** appears only when more may be available. There is no fabricated cursor or guarantee of older posts.
+- Local following works across both platforms. Existing Instagram follows remain unchanged; X follows use `x:username` internally, so same-name profiles stay separate. Available posts are merged by date.
+
+X may expose only a small, stale, or selected timeline without sign-in. The following feed cannot guarantee the latest posts, and unavailable content, challenges, and sign-in gates are not bypassed. Search is by username or direct link, not X's authenticated keyword search.
+
+Both modes use the same public DOM collector. A document-start script observes JSON responses to X's own browser requests and retains only validated media URLs and protected-account flags in transient page metadata. It does not replay API requests, copy credentials/tokens, or return media marked as belonging to protected accounts. This supplies portable MP4s when the site's player uses a non-portable `blob:` URL. If unavailable, the viewer explicitly reports thumbnail-only video.
+
+Dates prefer visible `<time>` metadata. When X omits it, modern post IDs encode the actual creation timestamp using [Snowflake](https://github.com/twitter-archive/snowflake): `(id >> 22) + 1288834974657` milliseconds. This does not establish timeline completeness or freshness.
 
 ## Viewer controls and following feed
 
@@ -10,8 +25,8 @@ These features are available on the website and in the extension:
 - **Dark mode / Light mode** saves your preference in local storage. Without a saved choice, the viewer follows your system theme.
 - Close a post with its close button, Escape, or a click on the surrounding background. Clicking inside the post does not close it. Closing or replacing a post stops its video/audio and releases the media source.
 - Multi-photo posts have **Previous / Next** controls and an item counter. Mixed photo/video carousels are supported; changing items stops the previous video. Covers with unknown media type are fetched as full posts, not treated as complete cached images. Only explicitly identified single-image embeds/timeline items can open directly from their returned caption. If Instagram does not expose the children, the viewer says it can show only the cover.
-- Click **Follow** on a profile, then open **Following** in the header. Followed usernames are saved in this browser's local storage, not in an Instagram account or a server-side list. Use **Unfollow** to remove one.
-- The following feed requests the latest available public batch from each saved profile, deduplicates posts, and sorts by the actual publication date, newest first. **Refresh feed** checks again. It does not fetch every historical page or poll in the background. Undated posts are omitted with a warning; unavailable profiles are reported without discarding other profiles' results.
+- Click **Follow** on a profile, then open **Following** in the header. Followed profiles are saved in this browser's local storage, not in a social account or a server-side list. Use **Unfollow** to remove one.
+- The following feed requests an available public batch from each saved profile, deduplicates posts separately per platform, and sorts by the actual publication date, newest first. **Refresh feed** checks again. It does not fetch every historical page or poll in the background. Undated posts are omitted with a warning; unavailable profiles are reported without discarding other profiles' results.
 
 The viewer uses dates from public metadata and visible `<time>` elements. Instagram's initial public timeline can omit timestamps, so the following feed looks up undated posts individually to read their actual publication dates. The extension uses metadata-only temporary-tab requests for those lookups instead of copying every related thumbnail again. Sources that still omit dates cannot contribute those posts to a chronological following feed. Website and extension preferences are separate; different browser profiles, private windows, clearing site data, or removing an extension can remove saved preferences. Storage failures are shown explicitly.
 
@@ -21,13 +36,13 @@ The viewer uses dates from public metadata and visible `<time>` elements. Instag
 2. Extract the generated ZIP from `web-ext-artifacts` to a folder.
 3. In Firefox 140 or later, open `about:debugging#/runtime/this-firefox`.
 4. Click **Load Temporary Add-on** and select the extracted `manifest.json`.
-5. Click Quietly's toolbar icon. Search for a username or paste an Instagram post link.
+5. Click Quietly's toolbar icon. Select Instagram or X and search for a username or paste a post link.
 
 Temporary add-ons are removed when Firefox restarts. A permanent installation requires Mozilla signing; this project does not yet have a signed distribution. Do not disable Firefox's extension-signing protections. For Chromium browsers, use **Load unpacked** on the extensions page instead.
 
-The extension asks for scripting permission and access to Instagram. It reuses a matching Instagram tab if one is already open, preserving the posts you have loaded there; otherwise it opens an inactive temporary tab on your connection. It reads the visible page and uses public “Show more posts”/scroll loading when available. Temporary tabs are closed afterward; your existing tabs are left open. The content is displayed in the extension's own page, not sent to Render or another provider. It does not collect passwords or copy cookies, but the Instagram tab uses your browser's existing session if you are signed in. This is not anonymous browsing.
+The extension asks for scripting permission and access to Instagram and X/Twitter domains. It reuses a matching Instagram tab if one is already open, preserving the posts you have loaded there; otherwise it opens an inactive temporary tab on your connection. X always uses a new inactive tab so its media observer runs before the page loads. It reads the visible page and uses public “Show more posts”/scroll loading when available. Temporary tabs are closed afterward; your existing tabs are left open. The content is displayed in the extension's own page, not sent to Render or another provider. It does not collect passwords or copy cookies, but source tabs use your browser's existing session if you are signed in. This is not anonymous browsing.
 
-Public thumbnails are copied into the extension's in-memory response so the reconstructed grid does not depend on loading those CDN URLs again outside Instagram. Failed thumbnails automatically try the individual public post route, and successful post details are reused when opening the post. Copy failures retain the original URL; if that also fails, the grid reports the post lookup/image error. No thumbnails are saved to disk.
+Instagram thumbnails are copied into the extension's in-memory response so the reconstructed grid does not depend on loading those CDN URLs again outside Instagram. X images and videos use validated public Twitter CDN URLs directly. Failed thumbnails automatically try the individual public post route, and successful post details are reused when opening the post. Copy failures retain the original URL; if that also fails, the grid reports the post lookup/image error. No thumbnails are saved to disk.
 
 **Load more posts** requests increasingly larger public grids, up to 60 posts per request. It is not a promise of 60 results: Instagram can stop loading sooner or require sign-in. The extension does not dismiss non-closeable gates, solve challenges, or access private content. Each post opens with its returned caption and public image/video preview; complete carousel and story playback are not guaranteed.
 
@@ -66,9 +81,9 @@ The **Tagged** tab requests the actual tagged page and keeps it separate from th
 
 ## Privacy and limitations
 
-There are no app accounts, analytics, or saved viewing history. Only your theme preference and explicitly followed usernames are saved locally; fetched posts and media are not saved to local storage. Instagram receives requests; preview media loads from Instagram/Meta CDNs. In web mode, Render and its infrastructure can observe and log requests, including the individual profiles requested for a following feed. CORS restricts browser reads to the configured origin, but is not authentication or abuse protection; use host-level rate limiting before exposing a busy backend publicly.
+There are no app accounts, analytics, or saved viewing history. Only your theme preference and explicitly followed profiles are saved locally; fetched posts and media are not saved to local storage. Instagram or X receives requests; preview media loads from Instagram/Meta or Twitter CDNs. In web mode, Render and its infrastructure can observe and log requests, including the individual profiles requested for a following feed. CORS restricts browser reads to the configured origin, but is not authentication or abuse protection; use host-level rate limiting before exposing a busy backend publicly.
 
-Only public content returned by the source is displayed. Neither mode guarantees a complete feed, active stories, tagged posts, full Instagram search, or playback of every video/carousel. Search accepts usernames and direct links; it is not Instagram's keyword-search API.
+Only public content returned by the source is displayed. Neither mode guarantees a complete or latest feed, active stories, tagged posts, keyword search, or playback of every video/carousel. Search accepts usernames and direct links; it is not either platform's authenticated keyword-search API.
 
 Inputs such as `deerassociation`, `@deerassociation`, `https://www.instagram.com/deerassociation/`, and `instagram.com/deerassociation/` all resolve to the same profile. Post and reel URLs also accept an omitted `https://` prefix. Tracking parameters are removed. A failed profile lookup displays its error, not an empty pretend profile or a requirement to supply a post link.
 
