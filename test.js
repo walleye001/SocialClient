@@ -7,6 +7,24 @@ import { collectPublicPage } from './extension/collect.js';
 import { collectPublicXPage } from './extension/collect-x.js';
 import { externalTarget } from './public/target.js';
 
+function playableAudioFixture() {
+  const audio = Buffer.alloc(44 + 80000);
+  audio.fill(128, 44);
+  audio.write('RIFF', 0);
+  audio.writeUInt32LE(audio.length - 8, 4);
+  audio.write('WAVEfmt ', 8);
+  audio.writeUInt32LE(16, 16);
+  audio.writeUInt16LE(1, 20);
+  audio.writeUInt16LE(1, 22);
+  audio.writeUInt32LE(8000, 24);
+  audio.writeUInt32LE(8000, 28);
+  audio.writeUInt16LE(1, 32);
+  audio.writeUInt16LE(8, 34);
+  audio.write('data', 36);
+  audio.writeUInt32LE(80000, 40);
+  return audio;
+}
+
 test('normalizes X handles and direct links without confusing Instagram or permitting external URLs', () => {
   for (const value of ['@deerassociation', 'x:deerassociation', 'https://twitter.com/deerassociation', 'mobile.x.com/deerassociation']) {
     assert.equal(normalizeTarget(value, 'x'), 'x:/deerassociation/');
@@ -46,9 +64,10 @@ test('serialized X collector reads public text, media, dates and metadata withou
           <meta property="og:image" content="https://pbs.twimg.com/profile_images/avatar.jpg">
           <h1>National Deer Association</h1><p>22.8K posts · 366 Following · 55.4K Followers</p>
           <a href="https://deerassociation.com/">deerassociation.com</a>
-          <article><a href="/deerassociation/status/2062523845471318365">Jun 4</a><div dir="auto" class="whitespace-pre-wrap">Public text-only update</div><img src="https://evil.example/image.jpg"></article>
+          <article><a href="/deerassociation/status/2062523845471318365">Jun 4</a><div dir="auto" class="whitespace-pre-wrap">Public text-only update</div><img src="https://evil.example/image.jpg">
+            <div data-slot="embedded-tweet-frame" data-href="/quoteduser/status/2000717625869971869"><article><div dir="auto" class="whitespace-pre-wrap">Quoted public photos</div><img src="https://pbs.twimg.com/media/quote-one.jpg"><img src="https://pbs.twimg.com/media/quote-two.jpg"><a href="/wronguser/status/1833951636005552366"><time datetime="2024-09-11T12:00:00Z">Nested reference</time></a></article></div></article>
           <article><a href="/deerassociation/status/2054659538029072672">May 13</a><div data-testid="tweetText">Giving Day video</div><video poster="https://pbs.twimg.com/amplify_video_thumb/2054659405904297984/poster.jpg"></video><img src="https://pbs.twimg.com/amplify_video_thumb/2054659405904297984/poster.jpg"></article>
-          <article><a href="/deerassociation/status/2000717625869971868"><time datetime="2025-12-16T12:00:00Z">Dec 16</time></a><div data-testid="tweetText">Two photos</div><img src="https://pbs.twimg.com/media/one.jpg"><img src="https://pbs.twimg.com/media/two.jpg"></article>
+          <article><a href="/deerassociation/status/2000717625869971868"><time datetime="2025-12-16T12:00:00Z">Dec 16</time></a><div data-testid="tweetText">Two photos</div><img src="https://pbs.twimg.com/media/one.jpg"><img src="https://pbs.twimg.com/media/two.jpg"><div data-slot="embedded-tweet-frame" data-href="/privateuser/status/2062523845471318366"><article><div data-testid="tweetText">Private caption</div><img src="https://pbs.twimg.com/private.jpg"></article></div></article>
           <article><a href="/deerassociation/status/2062523845471318366">Jun 4</a><div data-testid="tweetText">Private caption</div></article>` }));
     await page.goto('https://x.com/deerassociation');
     await page.addScriptTag({ content: await readFile(new URL('./extension/x-media.js', import.meta.url), 'utf8') });
@@ -62,15 +81,23 @@ test('serialized X collector reads public text, media, dates and metadata withou
     assert.equal(data.items[0].image, '');
     assert.equal(data.items[0].description, 'Public text-only update');
     assert.equal(data.items[0].publishedAt, '2026-06-04T13:16:19.257Z');
+    assert.equal(data.items[0].quote.username, 'quoteduser');
+    assert.equal(data.items[0].quote.description, 'Quoted public photos');
+    assert.deepEqual(data.items[0].quote.media.map(item => item.image), ['https://pbs.twimg.com/media/quote-one.jpg', 'https://pbs.twimg.com/media/quote-two.jpg']);
+    assert.notEqual(data.items[0].quote.publishedAt, '2024-09-11T12:00:00.000Z');
     assert.equal(data.items[1].video, 'https://video.twimg.com/best.mp4');
     assert.equal(data.items[1].publishedAt, '2026-05-13T20:26:22.251Z');
     assert.equal(data.items[2].kind, 'carousel');
     assert.equal(data.items[2].publishedAt, '2025-12-16T12:00:00.000Z');
+    assert.deepEqual(data.items[2].quote, { unavailable: true });
     assert.ok(!JSON.stringify(data).includes('Private caption'));
     const post = await page.evaluate(collectPublicXPage, { path: 'x:/deerassociation/status/2054659538029072672/', limit: 3 });
     assert.equal(post.media.length, 1);
     assert.equal(post.mediaType, 'video');
     assert.equal(post.warning, undefined);
+    const quotedPost = await page.evaluate(collectPublicXPage, { path: 'x:/deerassociation/status/2062523845471318365/', limit: 3 });
+    assert.equal(quotedPost.image, '');
+    assert.equal(quotedPost.quote.media.length, 2);
     const privatePost = await page.evaluate(collectPublicXPage, { path: 'x:/deerassociation/status/2062523845471318366/', limit: 3 });
     assert.match(privatePost.error, /protected/);
     assert.ok(!await page.$eval('#quietly-x-media', element => element.textContent.includes('must-not-be-published') || element.textContent.includes('private.jpg')));
@@ -188,6 +215,79 @@ test('website and extension show X text and carousels and keep same-name Instagr
       await page.click('#search-form button');
       await page.waitForSelector('.platform-label');
       assert.equal(await page.$eval('.follow-profile', node => node.textContent), 'Unfollow');
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('web and extension retain quoted X photos, filter quoted videos and stop playback when closing', async () => {
+  const browser = await puppeteer.launch();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    for (const extension of [false, true]) {
+      const context = await browser.createBrowserContext();
+      const page = await context.newPage();
+      await page.setRequestInterception(true);
+      page.on('request', request => request.url() === 'https://video.twimg.com/quote.mp4'
+        ? request.respond({ contentType: 'audio/wav', headers: { 'Access-Control-Allow-Origin': '*' }, body: playableAudioFixture() })
+        : request.continue());
+      await page.evaluateOnNewDocument(extension => {
+        const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>');
+        const quoted = { path: 'x:/original/status/2000717625869971868/', username: 'original', description: 'Original quoted content', publishedAt: '2026-06-01T12:00:00Z', media: [{ image }, { image }] };
+        const items = [
+          { path: 'x:/jack/status/2062523845471318365/', description: 'A quote', quote: quoted },
+          { path: 'x:/jack/status/2054659538029072672/', description: 'A quoted video', quote: { ...quoted, mediaType: 'video', media: [{ image, video: 'https://video.twimg.com/quote.mp4' }] } },
+          { path: 'x:/jack/status/2000717625869971868/', description: 'An unavailable quote', quote: { unavailable: true } }
+        ].map(item => ({ ...item, username: 'jack', platform: 'x', kind: 'post', publishedAt: '2026-06-04T12:00:00Z' }));
+        const lookup = target => target.includes('/status/')
+          ? { ...items.find(item => item.path === target), type: 'post', media: [], items: [] }
+          : { type: 'profile', platform: 'x', path: 'x:/jack/', username: 'jack', description: '', bio: '', pagination: 'limited', items };
+        if (extension) globalThis.browser = { runtime: { id: 'quote-fixture-extension', sendMessage: message => Promise.resolve(lookup(message.target)) } };
+        else {
+          const originalFetch = globalThis.fetch.bind(globalThis);
+          globalThis.fetch = async (input, options) => {
+            const url = new URL(input, location.href);
+            return url.pathname === '/api/view' ? Response.json(lookup(url.searchParams.get('target'))) : originalFetch(input, options);
+          };
+        }
+      }, extension);
+      await page.goto(`http://127.0.0.1:${server.address().port}/?target=x%3Ajack`);
+      await page.waitForFunction(() => document.querySelector('.post-quote') || document.querySelector('#result-content > .message.error'));
+      assert.ok(await page.$('.post-quote'), await page.$eval('body', node => node.innerText));
+      assert.equal(await page.$eval('.quote-header strong', node => node.textContent), '@original');
+      assert.equal(await page.$eval('.quote-header time', node => node.dateTime), '2026-06-01T12:00:00Z');
+      assert.equal((await page.$$('.post-card:first-child .quote-media img')).length, 2);
+      assert.match(await page.$eval('.post-card:last-child', node => node.textContent), /unavailable or protected/);
+      assert.equal(await page.$('.post-card video'), null);
+      for (const width of [375, 1280]) {
+        await page.setViewport({ width, height: 800 });
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Quoted media must not overflow the feed.');
+        await page.$$eval('.post-card:first-child .quote-media img', nodes => Promise.all(nodes.map(node => node.decode())));
+      }
+      await page.click('.post-card:first-child');
+      await page.waitForSelector('.detail .post-quote');
+      assert.equal((await page.$$('.detail .quote-media img')).length, 2);
+      await page.keyboard.press('Escape');
+      await page.$$eval('.tab', nodes => nodes.find(node => node.textContent === 'Media').click());
+      await page.waitForFunction(() => document.querySelectorAll('.post-card').length === 2);
+      await page.$$eval('.tab', nodes => nodes.find(node => node.textContent === 'Videos').click());
+      await page.waitForFunction(() => document.querySelectorAll('.post-card').length === 1);
+      for (const method of ['background', 'escape', 'button']) {
+        await page.click('.post-card');
+        await page.waitForSelector('.detail .post-quote video');
+        await page.$eval('.detail video', async video => { video.muted = true; await video.play(); });
+        await page.waitForFunction(() => document.querySelector('.detail video').currentTime > 0.05);
+        await page.evaluate(() => { globalThis.closedQuoteVideo = document.querySelector('.detail video'); });
+        if (method === 'background') await page.mouse.click(5, 5);
+        else if (method === 'escape') await page.keyboard.press('Escape');
+        else await page.click('#close-post');
+        await page.waitForFunction(() => !document.querySelector('#post-dialog').open);
+        assert.ok(await page.evaluate(() => closedQuoteVideo.paused && !closedQuoteVideo.hasAttribute('src')));
+        assert.equal(await page.$('#post-content video'), null);
+      }
       await context.close();
     }
   } finally {
@@ -674,20 +774,7 @@ test('web load-more preserves position beyond 60 posts and all dialog close path
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
     const page = await browser.newPage();
-    const audio = Buffer.alloc(44 + 80000);
-    audio.fill(128, 44);
-    audio.write('RIFF', 0);
-    audio.writeUInt32LE(audio.length - 8, 4);
-    audio.write('WAVEfmt ', 8);
-    audio.writeUInt32LE(16, 16);
-    audio.writeUInt16LE(1, 20);
-    audio.writeUInt16LE(1, 22);
-    audio.writeUInt32LE(8000, 24);
-    audio.writeUInt32LE(8000, 28);
-    audio.writeUInt16LE(1, 32);
-    audio.writeUInt16LE(8, 34);
-    audio.write('data', 36);
-    audio.writeUInt32LE(80000, 40);
+    const audio = playableAudioFixture();
     await page.setRequestInterception(true);
     page.on('request', request => {
       if (request.url() === 'https://scontent.cdninstagram.com/video.mp4') request.respond({

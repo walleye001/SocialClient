@@ -11,10 +11,13 @@ Choose **X** beside the search box and enter `@deerassociation`, or paste an X/T
 - Public profile bio, avatar, rounded count labels, and the posts exposed by X's logged-out browser view.
 - Text-only posts, photos, available multi-photo/mixed-media carousels, and native video playback when X supplies a public MP4.
 - X profiles use a full-width feed with avatar/author, publication date, complete returned text above the media, and uncropped image previews. Long text and links wrap on mobile rather than being cut off. Click a post to open its full media controls.
+- Public quoted posts retain their original author, date, text, photos and available videos in a separate quote box, rather than being mistaken for the quoting author's own media. Quoted media participates in the Media/Videos filters; open the post for quoted video controls. Protected or unavailable quotes are reported without exposing their content.
 - **Posts / Media / Videos** filters. Normal public scrolling is attempted; **Load more** appears only when more may be available. There is no fabricated cursor or guarantee of older posts.
 - Local following works across both platforms. Existing Instagram follows remain unchanged; X follows use `x:username` internally, so same-name profiles stay separate. Available posts are merged by date.
 
 X may expose only a small, stale, or selected timeline without sign-in. The following feed cannot guarantee the latest posts, and unavailable content, challenges, and sign-in gates are not bypassed. Search is by username or direct link, not X's authenticated keyword search.
+
+There is no application-configured five-post limit. The logged-out source returned five posts for `@jack` during verification, and ordinary scrolling did not expose more. [React Tweet](https://github.com/vercel/react-tweet) targets individual public posts, not profile pagination; its syndication endpoint returned HTTP 403 from the test connection. [Twikit](https://github.com/d60/twikit) normally requires account login and has unresolved guest-client failures. [Nitter](https://github.com/zedeus/nitter) requires upstream account sessions and is archived. None is used as a silent third-party fallback or claimed to provide a complete accountless timeline.
 
 Both modes use the same public DOM collector. A document-start script observes JSON responses to X's own browser requests and retains only validated media URLs and protected-account flags in transient page metadata. It does not replay API requests, copy credentials/tokens, or return media marked as belonging to protected accounts. This supplies portable MP4s when the site's player uses a non-portable `blob:` URL. If unavailable, the viewer explicitly reports thumbnail-only video.
 

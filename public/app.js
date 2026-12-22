@@ -275,7 +275,7 @@ function remember(data) {
     ? data.items.filter(item => targetPlatform(data.path) === 'x' ? item.path.toLowerCase().startsWith(`x:/${data.username.toLowerCase()}/`) : item.path.split('/').filter(Boolean)[0]?.toLowerCase() === key)
     : data.items;
   const incoming = data.type === 'post' && (data.image || data.video || data.platform === 'x')
-    ? [{ platform: data.platform, path: data.path, image: data.image, preview: data.preview, description: data.description, ...(data.publishedAt ? { publishedAt: data.publishedAt } : {}), kind: data.mediaType === 'carousel' ? 'carousel' : data.mediaType === 'video' || data.path.includes('/reel/') ? 'reel' : 'post', label: data.description || 'Post' }, ...related]
+    ? [{ platform: data.platform, path: data.path, image: data.image, preview: data.preview, description: data.description, quote: data.quote, ...(data.publishedAt ? { publishedAt: data.publishedAt } : {}), kind: data.mediaType === 'carousel' ? 'carousel' : data.mediaType === 'video' || data.path.includes('/reel/') ? 'reel' : 'post', label: data.description || 'Post' }, ...related]
     : related;
   for (const item of incoming) {
     if (item.kind !== 'highlight') {
@@ -297,6 +297,36 @@ function remember(data) {
     }
   }
   collections.set(key, items);
+}
+
+function renderQuote(quote, playable = false) {
+  const box = element('span', 'post-quote');
+  if (quote.unavailable) {
+    box.append(element('span', 'message error', 'Quoted post unavailable or protected.'));
+    return box;
+  }
+  const header = element('span', 'quote-header');
+  header.append(element('strong', '', `@${quote.username}`), publicationTime(quote, false));
+  box.append(header, element('span', 'post-excerpt', quote.description));
+  const media = element('span', 'quote-media');
+  for (const item of quote.media || []) {
+    if (playable && item.video) {
+      const video = element('video', 'post-media');
+      video.controls = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      video.crossOrigin = 'anonymous';
+      video.src = item.video;
+      if (item.image) video.poster = item.image;
+      video.addEventListener('error', () => video.insertAdjacentElement('afterend', element('p', 'message error', 'Quoted video playback is unavailable.')), { once: true });
+      media.append(video);
+    } else if (item.image) media.append(image(item.image, `Quoted post by ${quote.username}`, 'post-media'));
+  }
+  if (media.childElementCount) box.append(media);
+  if (!playable && (quote.mediaType === 'video' || quote.media?.some(item => item.video))) box.append(element('span', 'availability', 'Quoted video - open post to play'));
+  if (quote.warning) box.append(element('span', 'message error', quote.warning));
+  if (quote.quote) box.append(renderQuote(quote.quote, playable));
+  return box;
 }
 
 function renderItems(items, emptyMessage, showDates = false) {
@@ -330,6 +360,7 @@ function renderItems(items, emptyMessage, showDates = false) {
       }));
     }
     else if (targetPlatform(item.path) !== 'x') button.append(element('span', '', 'No thumbnail available'));
+    if (isX && (detail?.quote || item.quote)) button.append(renderQuote(detail?.quote || item.quote));
     if (item.kind !== 'post') button.append(element('span', 'card-type', item.kind === 'reel' ? isX ? 'Video' : '▶' : item.kind === 'carousel' ? 'Photos' : 'Highlight'));
     if (!isX && item.kind !== 'highlight') {
       const label = element('span', showDates ? 'feed-label' : 'post-date-label', showDates ? `@${owner}` : undefined);
@@ -458,7 +489,7 @@ function renderProfile(data) {
   refreshGrid = () => {
     if (selectedKind === 'tagged') return;
     const available = [...(collections.get(collectionKey(data))?.values() || []), ...data.items.filter(item => item.kind === 'highlight')];
-    const items = available.filter(item => selectedKind === 'all' ? item.kind !== 'highlight' : selectedKind === 'media' ? !!(item.image || item.video) : item.kind === selectedKind);
+    const items = available.filter(item => selectedKind === 'all' ? item.kind !== 'highlight' : selectedKind === 'media' ? !!(item.image || item.video || item.quote?.media?.length) : item.kind === selectedKind || (selectedKind === 'reel' && (item.quote?.mediaType === 'video' || item.quote?.media?.some(media => media.video))));
     list.replaceChildren(renderItems(items, 'The source did not return public posts for this tab.'));
     availability.textContent = `${available.filter(item => item.kind !== 'highlight').length} public previews. ${data.pagination === 'limited' || data.pagination === 'sign-in-required' ? 'The source stopped returning additional posts.' : 'This is not necessarily the complete feed.'}`;
   };
@@ -662,6 +693,7 @@ function renderDetail(data) {
   if (data.username) copy.append(element('h1', '', `@${data.username}`));
   copy.append(publicationTime(data, false));
   copy.append(element('p', 'detail-description', data.description || data.title));
+  if (data.quote) copy.append(renderQuote(data.quote, true));
   if (data.warning) copy.append(element('p', 'message error', data.warning));
   if (data.mediaType === 'carousel' && !data.media?.length) copy.append(element('p', 'availability', 'The source did not return the carousel items. Showing its cover only.'));
   else if (media.length <= 1 && !data.video) copy.append(element('p', 'availability', data.mediaType === 'video'
