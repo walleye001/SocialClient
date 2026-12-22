@@ -146,8 +146,7 @@ export async function collectPublicXPage(request) {
       displayName: document.querySelector('h1')?.textContent || username, description: bio, bio, links, countLabels,
       image: mediaUrl(meta('og:image')), video: '', source: 'public-x-browser', pagination,
       items: posts.slice(0, limit).map(post => ({
-        platform: 'x', path: post.path, username: post.username, description: post.description, label: post.description || 'X post',
-        image: post.image, video: post.video, publishedAt: post.publishedAt, quote: post.quote,
+        ...post, hasPostDetails: true, label: post.description || 'X post',
         kind: post.mediaType === 'carousel' ? 'carousel' : post.mediaType === 'video' ? 'reel' : 'post'
       })),
       warning: 'Showing posts exposed by X in this browser. This may not be the latest or complete timeline; X can require sign-in for more.'

@@ -12,6 +12,7 @@ Choose **X** beside the search box and enter `@deerassociation`, or paste an X/T
 - Text-only posts, photos, available multi-photo/mixed-media carousels, and native video playback when X supplies a public MP4.
 - X profiles use a full-width feed with avatar/author, publication date, complete returned text above the media, and uncropped image previews. Long text and links wrap on mobile rather than being cut off. Click a post to open its full media controls.
 - Public quoted posts retain their original author, date, text, photos and available videos in a separate quote box, rather than being mistaken for the quoting author's own media. Quoted media participates in the Media/Videos filters; open the post for quoted video controls. Protected or unavailable quotes are reported without exposing their content.
+- Returned public X article details are reused when opening a feed card, avoiding a second slow or gated status lookup. They remain in page memory only; this does not unlock additional posts or media missing from the source.
 - **Posts / Media / Videos** filters. Normal public scrolling is attempted; **Load more** appears only when more may be available. There is no fabricated cursor or guarantee of older posts.
 - Local following works across both platforms. Existing Instagram follows remain unchanged; X follows use `x:username` internally, so same-name profiles stay separate. Available posts are merged by date.
 

@@ -280,6 +280,7 @@ function remember(data) {
   for (const item of incoming) {
     if (item.kind !== 'highlight') {
       const code = postCode(item.path);
+      if (code && data.type === 'profile' && data.platform === 'x' && data.source === 'public-x-browser' && item.hasPostDetails === true && item.type === 'post' && Array.isArray(item.media) && (!posts.has(code) || posts.get(code).metadataOnly)) posts.set(code, { ...item, items: [] });
       if (code && item.kind === 'post' && item.isSingleImage === true && ['public-embed', 'public-timeline'].includes(data.source) && data.type === 'profile' && typeof item.description === 'string' && !posts.has(code)) posts.set(code, {
         type: 'post', path: item.path, username: item.username || data.username, title: data.title,
         description: item.description, image: item.image, video: '', publishedAt: item.publishedAt, items: [], source: data.source

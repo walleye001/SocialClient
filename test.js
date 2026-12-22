@@ -80,12 +80,14 @@ test('serialized X collector reads public text, media, dates and metadata withou
     assert.equal(data.links[0].url, 'https://deerassociation.com/');
     assert.equal(data.items[0].image, '');
     assert.equal(data.items[0].description, 'Public text-only update');
+    assert.equal(data.items[0].hasPostDetails, true);
     assert.equal(data.items[0].publishedAt, '2026-06-04T13:16:19.257Z');
     assert.equal(data.items[0].quote.username, 'quoteduser');
     assert.equal(data.items[0].quote.description, 'Quoted public photos');
     assert.deepEqual(data.items[0].quote.media.map(item => item.image), ['https://pbs.twimg.com/media/quote-one.jpg', 'https://pbs.twimg.com/media/quote-two.jpg']);
     assert.notEqual(data.items[0].quote.publishedAt, '2024-09-11T12:00:00.000Z');
     assert.equal(data.items[1].video, 'https://video.twimg.com/best.mp4');
+    assert.equal(data.items[1].media[0].video, 'https://video.twimg.com/best.mp4');
     assert.equal(data.items[1].publishedAt, '2026-05-13T20:26:22.251Z');
     assert.equal(data.items[2].kind, 'carousel');
     assert.equal(data.items[2].publishedAt, '2025-12-16T12:00:00.000Z');
@@ -241,10 +243,15 @@ test('web and extension retain quoted X photos, filter quoted videos and stop pl
           { path: 'x:/jack/status/2062523845471318365/', description: 'A quote', quote: quoted },
           { path: 'x:/jack/status/2054659538029072672/', description: 'A quoted video', quote: { ...quoted, mediaType: 'video', media: [{ image, video: 'https://video.twimg.com/quote.mp4' }] } },
           { path: 'x:/jack/status/2000717625869971868/', description: 'An unavailable quote', quote: { unavailable: true } }
-        ].map(item => ({ ...item, username: 'jack', platform: 'x', kind: 'post', publishedAt: '2026-06-04T12:00:00Z' }));
-        const lookup = target => target.includes('/status/')
-          ? { ...items.find(item => item.path === target), type: 'post', media: [], items: [] }
-          : { type: 'profile', platform: 'x', path: 'x:/jack/', username: 'jack', description: '', bio: '', pagination: 'limited', items };
+        ].map(item => ({ ...item, type: 'post', hasPostDetails: true, media: [], items: [], username: 'jack', platform: 'x', kind: 'post', publishedAt: '2026-06-04T12:00:00Z' }));
+        globalThis.quoteDetailLookups = 0;
+        const lookup = target => {
+          if (target.includes('/status/')) {
+            globalThis.quoteDetailLookups++;
+            return items.find(item => item.path === target);
+          }
+          return { type: 'profile', platform: 'x', source: 'public-x-browser', path: 'x:/jack/', username: 'jack', description: '', bio: '', pagination: 'limited', items };
+        };
         if (extension) globalThis.browser = { runtime: { id: 'quote-fixture-extension', sendMessage: message => Promise.resolve(lookup(message.target)) } };
         else {
           const originalFetch = globalThis.fetch.bind(globalThis);
@@ -288,6 +295,7 @@ test('web and extension retain quoted X photos, filter quoted videos and stop pl
         assert.ok(await page.evaluate(() => closedQuoteVideo.paused && !closedQuoteVideo.hasAttribute('src')));
         assert.equal(await page.$('#post-content video'), null);
       }
+      assert.equal(await page.evaluate(() => globalThis.quoteDetailLookups), 0, 'Returned public X post details must open without another source lookup.');
       await context.close();
     }
   } finally {
