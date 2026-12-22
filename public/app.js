@@ -1,4 +1,4 @@
-import { normalizeTarget, targetPlatform, profileKey, externalTarget } from './target.js';
+import { normalizeTarget, targetPlatform, profileKey, externalTarget } from './target.js?v=1.1.1';
 
 const form = document.querySelector('#search-form');
 const input = document.querySelector('#query');

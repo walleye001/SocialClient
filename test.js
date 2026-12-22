@@ -96,6 +96,12 @@ test('website and extension show X text and carousels and keep same-name Instagr
     for (const extension of [false, true]) {
       const context = await browser.createBrowserContext();
       const page = await context.newPage();
+      await page.setRequestInterception(true);
+      page.on('request', request => {
+        const url = new URL(request.url());
+        if (url.pathname === '/target.js' && !url.search) request.respond({ contentType: 'text/javascript', body: 'export function normalizeTarget(value) { return value; }' });
+        else request.continue();
+      });
       await page.evaluateOnNewDocument(extension => {
         if (!localStorage.getItem('quietly-following')) localStorage.setItem('quietly-following', '["deerassociation"]');
         const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>');
