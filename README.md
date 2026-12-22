@@ -15,6 +15,8 @@ X may expose only a small, stale, or selected timeline without sign-in. The foll
 
 Both modes use the same public DOM collector. A document-start script observes JSON responses to X's own browser requests and retains only validated media URLs and protected-account flags in transient page metadata. It does not replay API requests, copy credentials/tokens, or return media marked as belonging to protected accounts. This supplies portable MP4s when the site's player uses a non-portable `blob:` URL. If unavailable, the viewer explicitly reports thumbnail-only video.
 
+The backend allows up to 45 seconds for X's public page to render. On a low-resource Render instance, an X lookup can take around 30 seconds; an empty page before its scripts finish is not treated as a successful empty profile.
+
 Dates prefer visible `<time>` metadata. When X omits it, modern post IDs encode the actual creation timestamp using [Snowflake](https://github.com/twitter-archive/snowflake): `(id >> 22) + 1288834974657` milliseconds. This does not establish timeline completeness or freshness.
 
 ## Viewer controls and following feed
