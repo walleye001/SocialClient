@@ -44,13 +44,15 @@ export async function renderPublicPage(target, limit) {
     const response = await page.goto(externalTarget(target), { waitUntil: 'domcontentloaded', timeout: 30000 });
     if (isX) {
       if (!response?.ok()) throw new Error(`X public browser returned HTTP ${response?.status() || 'unknown'}. It may restrict this connection.`);
-      const data = await page.evaluate(collectPublicXPage, { path: target, limit });
+      const data = await page.evaluate(collectPublicXPage, { path: target, limit, loadTimeout: 45000 });
       if (data.error) {
         const state = await page.evaluate(() => ({
           title: document.title.slice(0, 100),
+          scripts: document.scripts.length,
+          bodyLength: document.body.innerText.length,
           notice: document.body.innerText.match(/JavaScript[^\n]*|Something went wrong[^\n]*|Rate limit exceeded|These posts are protected|This account doesn.t exist|Log in to X|Verify you are human|Access Denied/i)?.[0]?.slice(0, 150)
         }));
-        throw new Error(`${data.error} ${state.notice || state.title}${sourceFailures.size ? `. Source requests failed: ${[...sourceFailures].slice(0, 3).join('; ')}` : ''}`);
+        throw new Error(`${data.error} ${state.notice || state.title} (HTTP ${response.status()}, ${state.scripts} scripts, ${state.bodyLength} visible characters)${sourceFailures.size ? `. Source requests failed: ${[...sourceFailures].slice(0, 3).join('; ')}` : ''}`);
       }
       return { data };
     }

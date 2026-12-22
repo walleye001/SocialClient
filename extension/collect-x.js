@@ -34,7 +34,7 @@ export async function collectPublicXPage(request) {
       }
       return true;
     };
-    if (!await wait(() => articles().length > 0, 12000)) throw new Error('X did not expose public posts. It may require sign-in or restrict this connection.');
+    if (!await wait(() => articles().length > 0, request.loadTimeout || 12000)) throw new Error('X did not expose public posts. It may require sign-in or restrict this connection.');
     const metadata = () => {
       const value = document.getElementById('quietly-x-media')?.textContent;
       return value ? JSON.parse(value) : {};
