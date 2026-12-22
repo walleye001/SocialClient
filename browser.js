@@ -17,9 +17,16 @@ export async function renderPublicPage(target, limit) {
     });
     const page = await browser.newPage();
     const isX = targetPlatform(target) === 'x';
+    const sourceFailures = new Set();
     if (isX) {
       await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36');
       await page.evaluateOnNewDocument(await readFile(new URL('./extension/x-media.js', import.meta.url), 'utf8'));
+      page.on('response', response => {
+        if (response.status() >= 400 && ['script', 'fetch', 'xhr'].includes(response.request().resourceType())) {
+          const url = new URL(response.url());
+          if (['x.com', 'twitter.com', 'twimg.com'].some(host => url.hostname === host || url.hostname.endsWith(`.${host}`))) sourceFailures.add(`${response.status()} ${url.hostname}${url.pathname}`);
+        }
+      });
     }
     page.setDefaultTimeout(12000);
     await page.setViewport({ width: 1280, height: 900 });
@@ -38,7 +45,13 @@ export async function renderPublicPage(target, limit) {
     if (isX) {
       if (!response?.ok()) throw new Error(`X public browser returned HTTP ${response?.status() || 'unknown'}. It may restrict this connection.`);
       const data = await page.evaluate(collectPublicXPage, { path: target, limit });
-      if (data.error) throw new Error(data.error);
+      if (data.error) {
+        const state = await page.evaluate(() => ({
+          title: document.title.slice(0, 100),
+          notice: document.body.innerText.match(/JavaScript[^\n]*|Something went wrong[^\n]*|Rate limit exceeded|These posts are protected|This account doesn.t exist|Log in to X|Verify you are human|Access Denied/i)?.[0]?.slice(0, 150)
+        }));
+        throw new Error(`${data.error} ${state.notice || state.title}${sourceFailures.size ? `. Source requests failed: ${[...sourceFailures].slice(0, 3).join('; ')}` : ''}`);
+      }
       return { data };
     }
     if (new URL(page.url()).pathname.startsWith('/accounts/')) throw new Error('Instagram redirected the profile browser to sign-in.');
