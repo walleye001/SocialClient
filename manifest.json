@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Quietly",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "A private local viewer for public Instagram and X content.",
   "permissions": ["scripting"],
   "host_permissions": ["https://www.instagram.com/*", "https://instagram.com/*", "https://x.com/*", "https://www.x.com/*", "https://twitter.com/*", "https://www.twitter.com/*", "https://mobile.twitter.com/*", "https://mobile.x.com/*"],

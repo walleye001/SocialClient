@@ -8,6 +8,7 @@ Choose **X** beside the search box and enter `@deerassociation`, or paste an X/T
 
 - Public profile bio, avatar, rounded count labels, and the posts exposed by X's logged-out browser view.
 - Text-only posts, photos, available multi-photo/mixed-media carousels, and native video playback when X supplies a public MP4.
+- X profiles use a full-width feed with avatar/author, publication date, complete returned text above the media, and uncropped image previews. Long text and links wrap on mobile rather than being cut off. Click a post to open its full media controls.
 - **Posts / Media / Videos** filters. Normal public scrolling is attempted; **Load more** appears only when more may be available. There is no fabricated cursor or guarantee of older posts.
 - Local following works across both platforms. Existing Instagram follows remain unchanged; X follows use `x:username` internally, so same-name profiles stay separate. Available posts are merged by date.
 
@@ -25,6 +26,7 @@ These features are available on the website and in the extension:
 
 - **Load more posts** keeps the existing feed visible while fetching and preserves your scroll position, including when the request fails.
 - **Dark mode / Light mode** saves your preference in local storage. Without a saved choice, the viewer follows your system theme.
+- Publication dates appear on Instagram/X post cards and in post dialogs. Missing visible-card dates are fetched one at a time using metadata-only lookups, without replacing cached photos/captions or importing unrelated posts. These lookups pause while a post dialog is open. If the source omits a date or the lookup fails, the card says **Date unavailable**, with the reason in its tooltip; dates are never guessed from captions.
 - Close a post with its close button, Escape, or a click on the surrounding background. Clicking inside the post does not close it. Closing or replacing a post stops its video/audio and releases the media source.
 - Multi-photo posts have **Previous / Next** controls and an item counter. Mixed photo/video carousels are supported; changing items stops the previous video. Covers with unknown media type are fetched as full posts, not treated as complete cached images. Only explicitly identified single-image embeds/timeline items can open directly from their returned caption. If Instagram does not expose the children, the viewer says it can show only the cover.
 - Click **Follow** on a profile, then open **Following** in the header. Followed profiles are saved in this browser's local storage, not in a social account or a server-side list. Use **Unfollow** to remove one.

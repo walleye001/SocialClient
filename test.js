@@ -105,6 +105,7 @@ test('website and extension show X text and carousels and keep same-name Instagr
       await page.evaluateOnNewDocument(extension => {
         if (!localStorage.getItem('quietly-following')) localStorage.setItem('quietly-following', '["deerassociation"]');
         const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>');
+        globalThis.xText = 'Public text-only update\n' + 'Full conservation update. '.repeat(40) + 'https://example.com/' + 'long-url'.repeat(80);
         const lookup = target => {
           const x = target.startsWith('x:');
           if (target.includes('/status/')) return {
@@ -115,10 +116,11 @@ test('website and extension show X text and carousels and keep same-name Instagr
           };
           return {
             type: 'profile', platform: x ? 'x' : undefined, path: target, username: 'deerassociation',
-            description: '', bio: x ? 'Public X bio' : 'Public Instagram bio', countLabels: x ? { followers: '55.4K' } : undefined,
+            description: '', bio: x ? 'Public X bio' : 'Public Instagram bio', image: x ? image : undefined,
+            displayName: x ? 'National Deer Association' : undefined, countLabels: x ? { followers: '55.4K' } : undefined,
             pagination: 'limited', warning: x ? 'X may not expose the latest or complete timeline.' : undefined,
             items: x ? [
-              { platform: 'x', path: 'x:/deerassociation/status/2062523845471318365/', kind: 'post', description: 'Public text-only update', publishedAt: '2026-06-04T13:16:19.257Z' },
+              { platform: 'x', path: 'x:/deerassociation/status/2062523845471318365/', kind: 'post', description: globalThis.xText, publishedAt: '2026-06-04T13:16:19.257Z' },
               { platform: 'x', path: 'x:/deerassociation/status/2054659538029072672/', kind: 'carousel', image, description: 'Public carousel preview', publishedAt: '2026-05-13T20:26:22.251Z' }
             ] : [{ path: '/deerassociation/p/2062523845471318365/', kind: 'post', image, isSingleImage: true, description: 'Instagram post', publishedAt: '2026-06-05T12:00:00Z' }]
           };
@@ -138,14 +140,24 @@ test('website and extension show X text and carousels and keep same-name Instagr
       assert.equal(await page.$eval('.profile-bio', node => node.textContent), 'Public X bio');
       assert.match(await page.$eval('.stats', node => node.textContent), /55.4K/);
       assert.equal(await page.$$('.tab').then(nodes => nodes.length), 3);
-      assert.equal(await page.$('.post-card:first-child img'), null);
-      assert.equal(await page.$eval('.post-excerpt', node => node.textContent), 'Public text-only update');
+      assert.equal(await page.$('.post-card:first-child .post-media'), null);
+      assert.equal(await page.$eval('.post-excerpt', node => node.textContent), await page.evaluate(() => globalThis.xText));
+      assert.equal(await page.$eval('.post-header time', node => node.dateTime), '2026-06-04T13:16:19.257Z');
       assert.equal(await page.$eval('.post-grid', node => getComputedStyle(node).gridTemplateColumns.split(' ').length), 1);
+      for (const width of [375, 1280]) {
+        await page.setViewport({ width, height: 800 });
+        await page.$eval('.post-card:nth-child(2) .post-media', image => image.decode());
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'The feed must not overflow the viewport.');
+        assert.ok(await page.$eval('.post-excerpt', node => node.scrollHeight <= node.clientHeight + 1), 'Full X text must not be clipped.');
+        assert.ok(await page.$eval('.post-card:nth-child(2)', node => node.querySelector('.post-excerpt').getBoundingClientRect().bottom <= node.querySelector('.post-media').getBoundingClientRect().top), 'Text must appear above the media.');
+        assert.equal(await page.$eval('.x-post .post-media', node => getComputedStyle(node).objectFit), 'contain');
+      }
       await page.click('.follow-profile');
       assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('quietly-following'))), ['deerassociation', 'x:deerassociation']);
       await page.click('.post-card:first-child');
       await page.waitForSelector('.detail.text-only');
       assert.equal(await page.$eval('.detail-description', node => node.textContent), 'Full public text-only post');
+      assert.equal(await page.$eval('.detail-copy time', node => node.dateTime), '2026-06-04T13:16:19.257Z');
       assert.equal(await page.$('.detail-gallery'), null);
       assert.equal(await page.$eval('.detail .external-link', node => node.href), 'https://x.com/deerassociation/status/2062523845471318365/');
       await page.keyboard.press('Escape');
@@ -176,6 +188,78 @@ test('website and extension show X text and carousels and keep same-name Instagr
       await page.click('#search-form button');
       await page.waitForSelector('.platform-label');
       assert.equal(await page.$eval('.follow-profile', node => node.textContent), 'Unfollow');
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('web and extension recover visible Instagram dates without replacing cached media and report unavailable dates', async () => {
+  const browser = await puppeteer.launch();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    for (const extension of [false, true]) {
+      const context = await browser.createBrowserContext();
+      const page = await context.newPage();
+      await page.setViewport({ width: 1280, height: 1200 });
+      await page.evaluateOnNewDocument(extension => {
+        const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>');
+        globalThis.dateLookups = [];
+        const lookup = (target, metadataOnly) => {
+          if (target === '/deerassociation/') return {
+            type: 'profile', source: 'public-embed', username: 'deerassociation', path: target, description: 'Public profile',
+            items: ['Known', 'Recover', 'Missing', 'Failed'].map(code => ({
+              path: `/deerassociation/p/${code}/`, kind: 'post', isSingleImage: ['Known', 'Recover'].includes(code), image,
+              description: 'Original cached caption', publishedAt: code === 'Known' ? '2026-06-01T12:00:00Z' : undefined
+            }))
+          };
+          const code = target.match(/\/p\/([^/]+)/)[1];
+          if (metadataOnly) {
+            globalThis.dateLookups.push(code);
+            if (code === 'Failed') return { error: 'Date lookup rate limited.' };
+            return { type: 'post', username: 'deerassociation', path: target, metadataOnly: true,
+              description: 'Metadata must not replace the cached caption',
+              publishedAt: code === 'Recover' ? '2026-06-02T12:00:00Z' : undefined,
+              items: [{ path: '/deerassociation/p/Unrelated/', kind: 'post', image }]
+            };
+          }
+          return { type: 'post', username: 'deerassociation', path: target, image, description: 'Fresh caption',
+            publishedAt: '2026-06-08T12:00:00Z', items: [] };
+        };
+        if (extension) globalThis.browser = { runtime: { id: 'date-fixture', sendMessage: message => Promise.resolve(lookup(message.target, message.metadataOnly)) } };
+        else {
+          const originalFetch = globalThis.fetch.bind(globalThis);
+          globalThis.fetch = async (input, options) => {
+            const url = new URL(input, location.href);
+            if (url.pathname !== '/api/view') return originalFetch(input, options);
+            const data = lookup(url.searchParams.get('target'), url.searchParams.get('metadataOnly') === 'true');
+            return Response.json(data, { status: data.error ? 400 : 200 });
+          };
+        }
+      }, extension);
+      await page.goto(`http://127.0.0.1:${server.address().port}/?target=deerassociation`);
+      await page.waitForFunction(() => document.querySelectorAll('.post-card time').length === 4 &&
+        [...document.querySelectorAll('.post-card time')].every(time => !time.textContent.includes('Loading')));
+      assert.equal(await page.$$('.post-card').then(nodes => nodes.length), 4, 'Date lookups must not import related previews.');
+      assert.equal(await page.$eval('.post-card:first-child time', node => node.dateTime), '2026-06-01T12:00:00Z');
+      assert.equal(await page.$eval('.post-card:nth-child(2) time', node => node.dateTime), '2026-06-02T12:00:00Z');
+      assert.equal(await page.$eval('.post-card:nth-child(3) time', node => node.textContent), 'Date unavailable');
+      assert.match(await page.$eval('.post-card:nth-child(4) time', node => node.title), /rate limited/);
+      assert.deepEqual(await page.evaluate(() => globalThis.dateLookups), ['Recover', 'Missing', 'Failed']);
+      const originalImage = await page.$eval('.post-card:nth-child(2) img', node => node.src);
+      await page.locator('.post-card:nth-child(2)').click();
+      await page.waitForSelector('.detail-media');
+      assert.equal(await page.$eval('.detail-media', node => node.src), originalImage);
+      assert.equal(await page.$eval('.detail-description', node => node.textContent), 'Original cached caption');
+      assert.equal(await page.$eval('.detail-copy time', node => node.dateTime), '2026-06-02T12:00:00Z');
+      await page.click('#close-post');
+      await page.locator('.post-card:nth-child(4)').click();
+      await page.waitForFunction(() => document.querySelector('.detail-copy time')?.dateTime === '2026-06-08T12:00:00Z');
+      await page.click('#close-post');
+      await page.waitForFunction(() => document.querySelector('.post-card:nth-child(4) time')?.dateTime === '2026-06-08T12:00:00Z');
+      assert.deepEqual(await page.evaluate(() => globalThis.dateLookups), ['Recover', 'Missing', 'Failed']);
       await context.close();
     }
   } finally {
@@ -340,6 +424,12 @@ test('HTTP lookups handle usernames, profile tags and URLs end to end', async t 
     assert.equal(data.type, 'post');
     assert.equal(data.path, '/p/Test0/');
     assert.equal(data.username, 'nasa');
+    const metadataResponse = await originalFetch(`${base}/api/view?target=%2Fp%2FTest0%2F&metadataOnly=true`);
+    const metadata = await metadataResponse.json();
+    assert.equal(metadataResponse.status, 200);
+    assert.equal(metadata.metadataOnly, true);
+    assert.deepEqual(metadata.items, []);
+    assert.equal(metadata.image, undefined);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
@@ -512,15 +602,15 @@ test('failed grid thumbnails rebuild from individual posts without losing recove
         async sendMessage(message) {
           if (message.target === '/deerassociation/') return {
             type: 'profile', username: 'deerassociation', path: message.target, description: 'A public profile', items: [
-              { kind: 'post', path: '/deerassociation/p/First/', image: 'https://scontent.cdninstagram.com/expired.jpg' },
-              { kind: 'post', path: '/deerassociation/p/Good/', image }
+              { kind: 'post', path: '/deerassociation/p/First/', image: 'https://scontent.cdninstagram.com/expired.jpg', publishedAt: '2026-06-04T00:00:00Z' },
+              { kind: 'post', path: '/deerassociation/p/Good/', image, publishedAt: '2026-06-04T00:00:00Z' }
             ]
           };
           globalThis.lookupCount++;
           return {
             type: 'post', username: 'deerassociation', path: message.target, image,
             description: 'Caption from the individual public post',
-            items: [{ kind: 'post', path: '/deerassociation/p/Related/', image }]
+            items: [{ kind: 'post', path: '/deerassociation/p/Related/', image, publishedAt: '2026-06-04T00:00:00Z' }]
           };
         }
       } };
@@ -561,7 +651,7 @@ test('embed profile cards open their returned captions without another Instagram
             type: 'profile', source: 'public-embed', username: 'deerassociation',
             path: message.target, title: '@deerassociation', description: 'National Deer Association',
             counts: { posts: 2368, followers: 141616 }, pagination: 'limited',
-            items: [{ kind: 'post', isSingleImage: true, path: '/deerassociation/p/Embed/', image, description: 'Returned public caption' }]
+            items: [{ kind: 'post', isSingleImage: true, path: '/deerassociation/p/Embed/', image, description: 'Returned public caption', publishedAt: '2026-06-04T00:00:00Z' }]
           };
         }
       } };
@@ -645,7 +735,7 @@ test('web load-more preserves position beyond 60 posts and all dialog close path
           nextCursor: batch < 6 ? String(batch + 1) : undefined,
           items: Array.from({ length: 12 }, (_, i) => ({
             kind: 'post',
-            path: `/deerassociation/p/Post${batch}-${i}/`, image, description: 'Cached thumbnail caption'
+            path: `/deerassociation/p/Post${batch}-${i}/`, image, description: 'Cached thumbnail caption', publishedAt: '2026-06-04T00:00:00Z'
           }))
         });
       };

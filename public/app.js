@@ -1,4 +1,4 @@
-import { normalizeTarget, targetPlatform, profileKey, externalTarget } from './target.js?v=1.1.1';
+import { normalizeTarget, targetPlatform, profileKey, externalTarget } from './target.js?v=1.1.2';
 
 const form = document.querySelector('#search-form');
 const input = document.querySelector('#query');
@@ -154,6 +154,67 @@ function hasPublicationDate(value) {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value));
 }
 
+const dateTargets = new WeakMap();
+const dateQueue = [];
+const dateFailures = new Map();
+let loadingDates = false;
+const dateObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    const job = dateTargets.get(entry.target);
+    if (!job || job.controller?.signal.aborted || !entry.target.isConnected) { dateObserver.unobserve(entry.target); continue; }
+    if (entry.isIntersecting) {
+      dateObserver.unobserve(entry.target);
+      dateQueue.push(job);
+    }
+  }
+  loadDates();
+}, { rootMargin: '200px' });
+
+function setPublicationTime(time, value) {
+  time.dateTime = value;
+  time.textContent = new Date(value).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  time.title = new Date(value).toLocaleString();
+}
+
+function publicationTime(item, recover = true) {
+  const time = element('time', 'post-date');
+  const code = postCode(item.path);
+  const collectedDate = item.username && collections.get(collectionKey(item))?.get(code)?.publishedAt;
+  const value = [item.publishedAt, posts.get(code)?.publishedAt, collectedDate].find(hasPublicationDate);
+  if (hasPublicationDate(value)) setPublicationTime(time, value);
+  else if (recover && code && pageRequest && !dateFailures.has(code)) {
+    time.textContent = 'Loading date...';
+    dateTargets.set(time, { time, path: item.path, code, controller: pageRequest });
+    dateObserver.observe(time);
+  } else {
+    time.textContent = 'Date unavailable';
+    time.title = dateFailures.get(code) || 'The source did not provide a publication date.';
+  }
+  return time;
+}
+
+async function loadDates() {
+  if (loadingDates || dialog.open) return;
+  loadingDates = true;
+  try {
+    while (dateQueue.length && !dialog.open) {
+      const { time, path, code, controller } = dateQueue.shift();
+      if (!time.isConnected || controller.signal.aborted) continue;
+      try {
+        let value = posts.get(code)?.publishedAt;
+        if (!hasPublicationDate(value) && dateFailures.has(code)) throw new Error(dateFailures.get(code));
+        if (!hasPublicationDate(value)) value = (await fetchPost(path, controller, { refresh: true, metadataOnly: true })).publishedAt;
+        if (!hasPublicationDate(value)) throw new Error('The source did not provide a publication date.');
+        if (time.isConnected && !controller.signal.aborted) setPublicationTime(time, value);
+      } catch (error) {
+        if (controller.signal.aborted) continue;
+        dateFailures.set(code, error.message);
+        if (time.isConnected) { time.textContent = 'Date unavailable'; time.title = error.message; }
+      }
+    }
+  } finally { loadingDates = false; }
+}
+
 async function fetchPost(path, controller, { refresh = false, metadataOnly = false } = {}) {
   const code = postCode(path);
   if (!refresh && posts.has(code) && (!posts.get(code).metadataOnly || metadataOnly)) return posts.get(code);
@@ -162,8 +223,15 @@ async function fetchPost(path, controller, { refresh = false, metadataOnly = fal
     if (!refresh && posts.has(code) && (!posts.get(code).metadataOnly || metadataOnly)) return posts.get(code);
     const data = await fetchData(path, controller, 12, undefined, { metadataOnly });
     if (data.type !== 'post') throw new Error('The source did not return this post.');
-    posts.set(code, data);
-    remember(data);
+    const previous = posts.get(code);
+    if (metadataOnly && previous && !previous.metadataOnly) {
+      if (hasPublicationDate(data.publishedAt)) previous.publishedAt = data.publishedAt;
+    } else posts.set(code, data);
+    if (metadataOnly) {
+      const items = data.username && collections.get(collectionKey(data));
+      const item = items?.get(code);
+      if (item && hasPublicationDate(data.publishedAt)) items.set(code, { ...item, publishedAt: data.publishedAt });
+    } else remember(data);
     return data;
   });
   postQueue = request.then(() => undefined, () => undefined);
@@ -192,7 +260,7 @@ async function fetchData(target, controller, requestedLimit = 12, cursor, { meta
   }
   const timer = setTimeout(() => controller.abort(new Error('The backend timed out. It may be waking up; please retry.')), 110000);
   try {
-    const response = await fetch(`${api}/api/view?target=${encodeURIComponent(target)}&limit=${requestedLimit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { signal: controller.signal });
+    const response = await fetch(`${api}/api/view?target=${encodeURIComponent(target)}&limit=${requestedLimit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}${metadataOnly ? '&metadataOnly=true' : ''}`, { signal: controller.signal });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `Request failed (HTTP ${response.status}).`);
     return data;
@@ -219,6 +287,9 @@ function remember(data) {
       const detail = posts.get(code);
       if (code) items.set(code, {
         ...items.get(code), ...item,
+        ...(data.type === 'profile' && data.platform === 'x' && item.username?.toLowerCase() === data.username.toLowerCase()
+          ? { avatar: data.image, displayName: data.displayName } : {}),
+        ...(hasPublicationDate(detail?.publishedAt) ? { publishedAt: detail.publishedAt } : {}),
         ...(detail?.username && collectionKey(detail) === key && detail.image
           ? { image: detail.image, preview: detail.preview, label: detail.description || item.label }
           : {})
@@ -232,28 +303,37 @@ function renderItems(items, emptyMessage, showDates = false) {
   if (!items.length) return element('div', 'message', emptyMessage);
   const grid = element('div', items.every(item => targetPlatform(item.path) === 'x') ? 'post-grid x-feed' : 'post-grid');
   for (const item of items) {
-    const button = element('button', 'post-card');
+    const isX = targetPlatform(item.path) === 'x';
+    const button = element('button', isX ? 'post-card x-post' : 'post-card');
     button.type = 'button';
-    const owner = item.feedUsername || item.username;
+    const owner = item.username || item.feedUsername || activeProfile?.username || item.path.match(/^(?:x:)?\/([^/]+)\/(?:status|p|reel)\//)?.[1];
     button.setAttribute('aria-label', showDates ? `@${owner}: ${item.label || 'Open post'}` : item.label || 'Open post');
+    if (isX) {
+      const header = element('span', 'feed-label post-header');
+      const profile = activeProfile?.username?.toLowerCase() === owner?.toLowerCase() ? activeProfile : item;
+      const avatar = item.avatar || (profile === activeProfile ? profile.image : undefined);
+      if (avatar) header.append(image(avatar, `${owner} profile picture`, 'post-avatar'));
+      const identity = element('span', 'post-identity');
+      if (profile.displayName) identity.append(element('strong', 'post-author', profile.displayName));
+      identity.append(element('span', 'post-handle', `@${owner || 'unknown'} · X`));
+      header.append(identity, publicationTime(item));
+      button.append(header, element('span', 'post-excerpt', item.description || item.label || 'X post'));
+    }
     const detail = posts.get(postCode(item.path));
     const src = detail?.preview || item.preview || detail?.image || item.image;
     if (src) {
       const controller = pageRequest;
-      button.append(image(src, item.label || 'Post preview', '', item.kind === 'highlight' ? undefined : async () => {
+      button.append(image(src, item.label || 'Post preview', 'post-media', item.kind === 'highlight' ? undefined : async () => {
         const data = await fetchPost(item.path, controller, { refresh: true });
         if (!controller.signal.aborted && controller === pageRequest && data.username?.toLowerCase() === activeProfile?.username?.toLowerCase()) refreshGrid?.();
         return data.preview || data.image;
       }));
     }
     else if (targetPlatform(item.path) !== 'x') button.append(element('span', '', 'No thumbnail available'));
-    if (targetPlatform(item.path) === 'x') button.append(element('span', 'post-excerpt', (item.description || item.label || 'X post').slice(0,350)));
-    if (item.kind !== 'post') button.append(element('span', 'card-type', item.kind === 'reel' ? '▶' : item.kind === 'carousel' ? 'Photos' : 'Highlight'));
-    if (showDates) {
-      const label = element('span', 'feed-label', `@${owner}${targetPlatform(item.path) === 'x' ? ' · X' : ''}`);
-      const time = element('time', '', new Date(item.publishedAt).toLocaleDateString());
-      time.dateTime = item.publishedAt;
-      label.append(time);
+    if (item.kind !== 'post') button.append(element('span', 'card-type', item.kind === 'reel' ? isX ? 'Video' : '▶' : item.kind === 'carousel' ? 'Photos' : 'Highlight'));
+    if (!isX && item.kind !== 'highlight') {
+      const label = element('span', showDates ? 'feed-label' : 'post-date-label', showDates ? `@${owner}` : undefined);
+      label.append(publicationTime(item));
       button.append(label);
     }
     button.addEventListener('click', () => openPost(item.path));
@@ -495,7 +575,10 @@ async function loadFollowing() {
           }
         }
         if (!hasPublicationDate(publishedAt)) { undated++; continue; }
-        if (!items.has(code)) items.set(code, { ...item, publishedAt, feedUsername: username });
+        if (!items.has(code)) items.set(code, {
+          ...item, publishedAt, feedUsername: username,
+          ...(platform === 'x' && item.username?.toLowerCase() === username ? { avatar: data.image, displayName: data.displayName } : {})
+        });
       }
       if (undated) warnings.append(element('div', 'message error', `@${username}: ${undated} posts had no publication date and were omitted rather than guessed.${dateError ? ` Post lookup: ${dateError}` : ''}`));
     } catch (error) {
@@ -577,6 +660,7 @@ function renderDetail(data) {
   else detail.classList.add('text-only');
   const copy = element('div', 'detail-copy');
   if (data.username) copy.append(element('h1', '', `@${data.username}`));
+  copy.append(publicationTime(data, false));
   copy.append(element('p', 'detail-description', data.description || data.title));
   if (data.warning) copy.append(element('p', 'message error', data.warning));
   if (data.mediaType === 'carousel' && !data.media?.length) copy.append(element('p', 'availability', 'The source did not return the carousel items. Showing its cover only.'));
@@ -713,6 +797,7 @@ dialog.addEventListener('close', () => {
   postRequest?.abort();
   clearPost();
   refreshGrid?.();
+  loadDates();
 });
 window.addEventListener('popstate', () => {
   limit = 12;

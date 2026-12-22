@@ -465,7 +465,11 @@ export const server = http.createServer(async (req, res) => {
       const cursor = url.searchParams.get('cursor');
       if (targetPlatform(target) === 'x' && cursor !== null) throw new Error('X does not expose an anonymous cursor through this public source.');
       if (cursor !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(cursor)) throw new Error('The feed cursor is invalid.');
-      const result = targetPlatform(target) === 'x' ? (await renderPublicPage(target, limit)).data : await fetchPage(target, limit, cursor);
+      let result = targetPlatform(target) === 'x' ? (await renderPublicPage(target, limit)).data : await fetchPage(target, limit, cursor);
+      if (url.searchParams.get('metadataOnly') === 'true' && result.type === 'post') {
+        const { type, platform, path, username, title, description, publishedAt, warning, source } = result;
+        result = { type, platform, path, username, title, description, publishedAt, warning, source, metadataOnly: true, items: [] };
+      }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(result));
     } catch (error) {
       res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ error: error.message || 'Unable to load public content.' }));
