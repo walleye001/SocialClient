@@ -13,6 +13,8 @@ const postContent = document.querySelector('#post-content');
 const followingButton = document.querySelector('#following-feed');
 const themeButton = document.querySelector('#theme-toggle');
 const notice = document.querySelector('#app-notice');
+const experimentalPlatforms = document.querySelector('#experimental-platforms');
+const enableX = document.querySelector('#enable-x');
 const collections = new Map();
 const posts = new Map();
 let postQueue = Promise.resolve();
@@ -28,6 +30,17 @@ function updatePlatformLabel() {
   input.placeholder = `@username or ${name} link`;
 }
 platformInput.addEventListener('change', updatePlatformLabel);
+
+function enableExperimentalX() {
+  if (!platformInput.querySelector('option[value="x"]')) {
+    platformInput.add(new Option('X (experimental)', 'x'));
+  }
+  platformInput.value = 'x';
+  experimentalPlatforms.open = false;
+  updatePlatformLabel();
+  input.focus();
+}
+enableX.addEventListener('click', enableExperimentalX);
 
 function collectionKey(data) { return profileKey(data.username, data.platform || targetPlatform(data.path)); }
 
@@ -741,6 +754,9 @@ async function loadTarget(target, cursor, append = false) {
   let path;
   try {
     path = normalizeTarget(target);
+    if (targetPlatform(path) === 'x') {
+      if (!platformInput.querySelector('option[value="x"]')) platformInput.add(new Option('X (experimental)', 'x'));
+    }
     platformInput.value = targetPlatform(path);
     updatePlatformLabel();
     const data = await fetchData(path, controller, limit, cursor);

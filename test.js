@@ -212,7 +212,8 @@ test('website and extension show X text and carousels and keep same-name Instagr
       assert.equal(await page.$eval('#platform', node => node.value), 'instagram');
       assert.equal(await page.$eval('.follow-profile', node => node.textContent), 'Unfollow');
       await page.click('#new-search');
-      await page.select('#platform', 'x');
+      await page.click('#experimental-platforms summary');
+      await page.click('#enable-x');
       await page.locator('#query').fill('@deerassociation');
       await page.click('#search-form button');
       await page.waitForSelector('.platform-label');
